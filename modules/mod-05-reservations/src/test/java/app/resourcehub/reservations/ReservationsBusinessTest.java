@@ -976,6 +976,234 @@ class ReservationsBusinessTest {
             .isEqualTo(ErrorCode.NO_PERMISSION);
     }
 
+    @Test
+    @DisplayName("TT-028 [PRU-01 / PRU-05] — Reservas asistidas (AC-006), listado hidratado DTD-005 y matriz PERSON/SPACE")
+    void shouldSupportAssistedReservationsHydratedListingAndD12Matrix() {
+        UUID spaceTypeId = UUID.fromString("01936b00-0000-7000-8000-000000000101");
+        UUID personTypeId = UUID.fromString("01936b00-0000-7000-8000-000000000102");
+        UUID spaceResId = UUID.fromString("01936b00-0000-7000-8000-000000000201");
+        UUID personResId = UUID.fromString("01936b00-0000-7000-8000-000000000202");
+
+        catalog.put(spaceResId, new CatalogResource(
+            spaceResId, spaceTypeId, "SALA-INT", "Sala Interna", null, ResourceStatus.AVAILABLE,
+            1, false, false, null, spaceResId, "s_int", (short) 0, null, FIXED_NOW, FIXED_NOW
+        ));
+        catalog.put(personResId, new CatalogResource(
+            personResId, personTypeId, "PRO-FISIO", "Fisio Uno", null, ResourceStatus.AVAILABLE,
+            1, false, false, null, personResId, "p_fisio", (short) 0, UUID.randomUUID(), FIXED_NOW, FIXED_NOW
+        ));
+        scheduleBusiness.replaceWeeklySchedules(
+            spaceResId, List.of(new WeeklyScheduleEntry(1, LocalTime.of(8, 0), LocalTime.of(20, 0), null, null))
+        );
+        scheduleBusiness.replaceWeeklySchedules(
+            personResId, List.of(new WeeklyScheduleEntry(1, LocalTime.of(8, 0), LocalTime.of(20, 0), null, null))
+        );
+
+        UUID inactiveUserId = UUID.fromString("01936c00-0009-7000-8000-000000000009");
+        InMemoryHistoryRepository historyRepo = new InMemoryHistoryRepository();
+        InMemoryAuditRepository auditRepo = new InMemoryAuditRepository();
+        ReservationBusiness assistedBusiness = new ReservationBusiness(
+            reservationRepository,
+            () -> scheduleBusiness,
+            () -> rulesBusiness,
+            catalogLookup,
+            FIXED_CLOCK,
+            () -> new ReservationHistoryBusiness(historyRepo, FIXED_CLOCK),
+            () -> new AuditLogBusiness(auditRepo, FIXED_CLOCK),
+            resId -> personResId.equals(resId)
+                ? app.resourcehub.shared.business.structs.ResourceNature.PERSON
+                : app.resourcehub.shared.business.structs.ResourceNature.SPACE,
+            userId -> !inactiveUserId.equals(userId),
+            ids -> {
+                Map<UUID, app.resourcehub.reservations.business.structs.ReservationActorSummary> out =
+                    new java.util.HashMap<>();
+                for (UUID id : ids) {
+                    out.put(id, new app.resourcehub.reservations.business.structs.ReservationActorSummary(
+                        id, "Nombre " + id.toString().substring(0, 4), false
+                    ));
+                }
+                return out;
+            }
+        );
+
+        Instant s1 = Instant.parse("2026-11-30T09:00:00Z");
+        Instant e1 = Instant.parse("2026-11-30T10:00:00Z");
+        Instant s2 = Instant.parse("2026-11-30T10:00:00Z");
+        Instant e2 = Instant.parse("2026-11-30T11:00:00Z");
+
+        // AC-006 / CU-RES-005: MG en AMB-03 crea reserva asistida sobre PERSON para CLIENT_USER_2
+        Reservation assisted = assistedBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(personResId, s1, e1, 1, CLIENT_USER_2.userId()),
+            MADRID_ORG,
+            "corr-assisted-1"
+        );
+        assertThat(assisted.requesterId()).isEqualTo(CONSOLE_MANAGER.userId());
+        assertThat(assisted.holderId()).isEqualTo(CLIENT_USER_2.userId());
+        assertThat(assisted.originScope()).isEqualTo(OperationalScope.AMB_03_MANAGEMENT);
+
+        // CU-RES-007 / AC-008: EM en AMB-01 puede reservar SPACE; US en AMB-01 recibe NO_PERMISSION por defecto
+        ActorContext emClient = new ActorContext(
+            UUID.fromString("01936c00-0004-7000-8000-000000000004"),
+            ORG_ID, ActorType.USER, "EM", OperationalScope.AMB_01_CLIENT, null, Set.of()
+        );
+        Reservation emSpace = assistedBusiness.createReservation(
+            emClient,
+            new CreateReservationCommand(spaceResId, s1, e1, 1, null),
+            MADRID_ORG,
+            "corr-em-space"
+        );
+        assertThat(emSpace.holderId()).isEqualTo(emClient.userId());
+
+        assertThatThrownBy(() -> assistedBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(spaceResId, s2, e2, 1, null),
+            MADRID_ORG,
+            "corr-us-space-denied"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.NO_PERMISSION);
+
+        // Titular inactivo rechazado (RN-ACC-002)
+        assertThatThrownBy(() -> assistedBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(spaceResId, s2, e2, 1, inactiveUserId),
+            MADRID_ORG,
+            "corr-inactive-holder"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        // DTD-005 Listado hidratado de consola con requesterSummary y holderSummary sin PII en tablas
+        var page = assistedBusiness.listConsoleReservations(CONSOLE_MANAGER, CLIENT_USER_2.userId(), 1, 10);
+        assertThat(page.totalItems()).isEqualTo(1L);
+        assertThat(page.items().getFirst().requesterSummary().userId()).isEqualTo(CONSOLE_MANAGER.userId());
+        assertThat(page.items().getFirst().holderSummary().userId()).isEqualTo(CLIENT_USER_2.userId());
+    }
+
+    @Test
+    @DisplayName("TT-028 [PRU-01] — Validaciones de reserva asistida, paginacion de consola, fallback de resumen y D-12 en modify")
+    void shouldCoverAssistedReservationValidationPaginationAndFallbacks() {
+        UUID spaceResId = UUID.fromString("01936a00-0000-7000-8000-000000000093");
+        catalog.put(spaceResId, sampleResource(spaceResId, ResourceStatus.AVAILABLE));
+        scheduleBusiness.replaceWeeklySchedules(
+            spaceResId, List.of(new WeeklyScheduleEntry(1, LocalTime.of(8, 0), LocalTime.of(20, 0), null, null))
+        );
+        InMemoryReservationRepository customRepo = new InMemoryReservationRepository();
+        InMemoryHistoryRepository customHistory = new InMemoryHistoryRepository();
+        InMemoryAuditRepository customAudit = new InMemoryAuditRepository();
+
+        ReservationBusiness consoleBusiness = new ReservationBusiness(
+            customRepo,
+            () -> scheduleBusiness,
+            () -> rulesBusiness,
+            catalogLookup,
+            FIXED_CLOCK,
+            () -> new ReservationHistoryBusiness(customHistory, FIXED_CLOCK),
+            () -> new AuditLogBusiness(customAudit, FIXED_CLOCK),
+            id -> app.resourcehub.shared.business.structs.ResourceNature.SPACE,
+            null,
+            ids -> null
+        );
+
+        Instant s1 = Instant.parse("2026-11-30T09:00:00Z");
+        Instant e1 = Instant.parse("2026-11-30T10:00:00Z");
+        Instant s2 = Instant.parse("2026-11-30T11:00:00Z");
+        Instant e2 = Instant.parse("2026-11-30T12:00:00Z");
+
+        // CorrelationId null + requestedUnits null (default 1) + actorSummaryResolver null -> fallback
+        Reservation assisted = consoleBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(spaceResId, s1, e1, null, CLIENT_USER_2.userId()),
+            MADRID_ORG,
+            null
+        );
+        assertThat(assisted.holderId()).isEqualTo(CLIENT_USER_2.userId());
+
+        // Validaciones de comando nulo, sin requestedHolderId, sin orgContext y requestedUnits != 1
+        assertThatThrownBy(() -> consoleBusiness.createAssistedReservation(CONSOLE_MANAGER, null, MADRID_ORG, "c-null"))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> consoleBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(spaceResId, s2, e2, 1, null),
+            MADRID_ORG,
+            "c-no-holder"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> consoleBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(spaceResId, s2, e2, 1, CLIENT_USER_2.userId()),
+            null,
+            "c-no-org"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> consoleBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(spaceResId, s2, e2, 2, CLIENT_USER_2.userId()),
+            MADRID_ORG,
+            "c-bad-units"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        // Permisos y paginacion de listConsoleReservations
+        assertThatThrownBy(() -> consoleBusiness.listConsoleReservations(CLIENT_USER_1, null, 1, 10))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.SCOPE_VIOLATION);
+
+        assertThatThrownBy(() -> consoleBusiness.listConsoleReservations(CONSOLE_MANAGER, null, 0, 10))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> consoleBusiness.listConsoleReservations(CONSOLE_MANAGER, null, 1, 0))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> consoleBusiness.listConsoleReservations(CONSOLE_MANAGER, null, 1, 101))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        var emptyPage = consoleBusiness.listConsoleReservations(CONSOLE_MANAGER, UUID.randomUUID(), 1, 10);
+        assertThat(emptyPage.totalItems()).isZero();
+        assertThat(emptyPage.totalPages()).isZero();
+        assertThat(emptyPage.items()).isEmpty();
+
+        var fallbackPage = consoleBusiness.listConsoleReservations(CONSOLE_MANAGER, null, 1, 10);
+        assertThat(fallbackPage.totalItems()).isEqualTo(1L);
+        assertThat(fallbackPage.items().getFirst().requesterSummary().displayName())
+            .isEqualTo("Usuario no disponible");
+        assertThat(fallbackPage.items().getFirst().holderSummary().displayName())
+            .isEqualTo("Usuario no disponible");
+
+        // Modificacion bloqueada por matriz D-12 cuando un US intenta mover su reserva a SPACE con lookup activo
+        assertThatThrownBy(() -> consoleBusiness.modifyReservation(
+            CLIENT_USER_2,
+            assisted.id(),
+            new ModifyReservationCommand(spaceResId, s2, e2, 1),
+            MADRID_ORG,
+            "c-mod-space-denied"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.NO_PERMISSION);
+    }
+
     private static CatalogResource sampleResource(UUID id, ResourceStatus status) {
         return new CatalogResource(
             id,
@@ -1088,6 +1316,37 @@ class ReservationsBusinessTest {
             int from = Math.min(offset, owned.size());
             int to = Math.min(offset + limit, owned.size());
             return List.copyOf(owned.subList(from, to));
+        }
+
+        @Override
+        public List<StoredReservationAggregate> findAllAggregatesByOptionalHolderId(
+            UUID holderId,
+            int limit,
+            int offset
+        ) {
+            List<StoredReservationAggregate> matching = new ArrayList<>();
+            for (StoredReservationAggregate agg : store.values()) {
+                if (holderId == null || agg.reservation().holderId().equals(holderId)) {
+                    matching.add(agg);
+                }
+            }
+            matching.sort(
+                Comparator.comparing((StoredReservationAggregate a) -> a.reservation().createdAt()).reversed()
+                    .thenComparing(a -> a.reservation().id(), Comparator.reverseOrder())
+            );
+            int from = Math.min(offset, matching.size());
+            int to = Math.min(offset + limit, matching.size());
+            return List.copyOf(matching.subList(from, to));
+        }
+
+        @Override
+        public long countAllByOptionalHolderId(UUID holderId) {
+            if (holderId == null) {
+                return store.size();
+            }
+            return store.values().stream()
+                .filter(agg -> agg.reservation().holderId().equals(holderId))
+                .count();
         }
 
         @Override

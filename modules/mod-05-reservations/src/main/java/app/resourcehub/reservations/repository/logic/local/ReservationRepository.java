@@ -185,17 +185,22 @@ public class ReservationRepository extends PostgresRepository {
     }
 
     public List<StoredReservation> findByHolderId(UUID holderId, int limit, int offset) {
+        return findAllByOptionalHolderId(holderId, limit, offset);
+    }
+
+    public List<StoredReservation> findAllByOptionalHolderId(UUID optionalHolderId, int limit, int offset) {
         String sql = "SELECT " + HEADER_COLUMNS + """
             FROM reservations.reservation
-            WHERE holder_id = ?
+            WHERE (?::uuid IS NULL OR holder_id = ?)
             ORDER BY created_at DESC, id DESC
             LIMIT ? OFFSET ?
             """;
         return executeWithConnection(conn -> {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setObject(1, holderId);
-                ps.setInt(2, limit);
-                ps.setInt(3, offset);
+                ps.setObject(1, optionalHolderId);
+                ps.setObject(2, optionalHolderId);
+                ps.setInt(3, limit);
+                ps.setInt(4, offset);
                 try (ResultSet rs = ps.executeQuery()) {
                     List<StoredReservation> results = new ArrayList<>();
                     while (rs.next()) {
@@ -204,11 +209,19 @@ public class ReservationRepository extends PostgresRepository {
                     return results;
                 }
             }
-        }, "ReservationRepository.findByHolderId");
+        }, "ReservationRepository.findAllByOptionalHolderId");
     }
 
     public List<StoredReservationAggregate> findAggregatesByHolderId(UUID holderId, int limit, int offset) {
-        List<StoredReservation> headers = findByHolderId(holderId, limit, offset);
+        return findAllAggregatesByOptionalHolderId(holderId, limit, offset);
+    }
+
+    public List<StoredReservationAggregate> findAllAggregatesByOptionalHolderId(
+        UUID optionalHolderId,
+        int limit,
+        int offset
+    ) {
+        List<StoredReservation> headers = findAllByOptionalHolderId(optionalHolderId, limit, offset);
         if (headers.isEmpty()) {
             return List.of();
         }
@@ -239,7 +252,7 @@ public class ReservationRepository extends PostgresRepository {
                 sqlIds.free();
             }
             return null;
-        }, "ReservationRepository.findAggregatesByHolderId");
+        }, "ReservationRepository.findAllAggregatesByOptionalHolderId");
 
         List<StoredReservationAggregate> aggregates = new ArrayList<>(headers.size());
         for (StoredReservation header : headers) {
@@ -249,16 +262,21 @@ public class ReservationRepository extends PostgresRepository {
     }
 
     public long countByHolderId(UUID holderId) {
-        String sql = "SELECT COUNT(*) FROM reservations.reservation WHERE holder_id = ?";
+        return countAllByOptionalHolderId(holderId);
+    }
+
+    public long countAllByOptionalHolderId(UUID optionalHolderId) {
+        String sql = "SELECT COUNT(*) FROM reservations.reservation WHERE (?::uuid IS NULL OR holder_id = ?)";
         return executeWithConnection(conn -> {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setObject(1, holderId);
+                ps.setObject(1, optionalHolderId);
+                ps.setObject(2, optionalHolderId);
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     return rs.getLong(1);
                 }
             }
-        }, "ReservationRepository.countByHolderId");
+        }, "ReservationRepository.countAllByOptionalHolderId");
     }
 
     public List<app.resourcehub.reservations.repository.structs.StoredAgendaEntry> findActiveAgendaLinesByResource(
