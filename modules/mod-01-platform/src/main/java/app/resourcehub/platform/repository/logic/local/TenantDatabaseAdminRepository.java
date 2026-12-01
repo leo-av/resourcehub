@@ -144,7 +144,21 @@ public class TenantDatabaseAdminRepository {
                 approval_expiration_window_hours, attendance_auto_complete_window_hours,
                 allow_standard_user_space_booking, updated_at
             ) VALUES (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (singleton_key) DO NOTHING
+            ON CONFLICT (singleton_key) DO UPDATE SET
+                organization_id = EXCLUDED.organization_id,
+                time_zone_id = EXCLUDED.time_zone_id,
+                default_currency_code = EXCLUDED.default_currency_code,
+                max_resource_depth = EXCLUDED.max_resource_depth,
+                series_max_horizon_days = EXCLUDED.series_max_horizon_days,
+                series_max_occurrences = EXCLUDED.series_max_occurrences,
+                waitlist_max_entries = EXCLUDED.waitlist_max_entries,
+                waitlist_offer_window_minutes = EXCLUDED.waitlist_offer_window_minutes,
+                approval_expiration_window_hours = EXCLUDED.approval_expiration_window_hours,
+                attendance_auto_complete_window_hours = EXCLUDED.attendance_auto_complete_window_hours,
+                allow_standard_user_space_booking = EXCLUDED.allow_standard_user_space_booking,
+                updated_at = EXCLUDED.updated_at
+            WHERE org_config.organization_settings.organization_id
+                = '01936a00-0000-7000-8000-000000000001'::uuid
             """;
         try (Connection conn = DriverManager.getConnection(tenantJdbcUrl, adminUsername, adminPassword);
              PreparedStatement ps = conn.prepareStatement(sql)) {
