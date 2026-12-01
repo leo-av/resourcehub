@@ -1,0 +1,2414 @@
+openapi: 3.1.0
+info:
+  title: ResourceHub API v1 — Corto Plazo Congelado (HITO-01 / MVP-0..MVP-2)
+  version: "1.0.0"
+  description: >
+    Contrato API REST congelado de Corto Plazo (Fase 0: MVP-0 a MVP-2) para habilitar
+    el desarrollo desacoplado de EXP-01 (WebCliente) y EXP-02 (BackOffice) en MVP-3.2 (D-38).
+    Todas las respuestas externas devuelven el sobre cerrado ResponseWrapper<T> junto a X-Request-Id.
+  contact:
+    name: ResourceHub Core Architecture
+servers:
+  - url: https://{orgSlug}.resourcehub.app
+    description: Plano de Organización (AMB-01 /app, AMB-02 /workspace, AMB-03 /console)
+    variables:
+      orgSlug:
+        default: resourcehub-demo
+  - url: https://platform.resourcehub.app
+    description: Plano de Plataforma (catálogo maestro /api/v1/error-catalog)
+
+tags:
+  - name: PlatformCatalog
+    description: Catálogo maestro de códigos de error FFMMCC (MOD-01)
+  - name: AppAuth
+    description: Autenticación local acotada a AMB-01 (/api/v1/app/auth/**)
+  - name: AppCatalog
+    description: Exploración de tipos y recursos disponibles en AMB-01 (/api/v1/app/**)
+  - name: AppReservations
+    description: Disponibilidad efectiva, reservas simples/compuestas, modificación, cancelación e historial en AMB-01
+  - name: WorkspaceAuth
+    description: Autenticación local acotada a AMB-02 (/api/v1/workspace/auth/**)
+  - name: WorkspaceOperations
+    description: Agenda propia, auto-bloqueo PERSON y cancelación de sesión en cascada en AMB-02
+  - name: ConsoleAuth
+    description: Autenticación local acotada a AMB-03 (/api/v1/console/auth/**)
+  - name: ConsoleUsers
+    description: Gestión de usuarios, rol único y vínculo PERSON en AMB-03 ([Solo AD] mutaciones)
+  - name: ConsoleCatalog
+    description: Gestión de tipos (5 naturalezas D-10) y recursos en AMB-03
+  - name: ConsoleAvailability
+    description: Horarios semanales IANA, excepciones de calendario y bloqueos base en AMB-03
+  - name: ConsoleReservations
+    description: Reservas asistidas (requester != holder), listado hidratado por lotes y modificación/cancelación en AMB-03
+  - name: ConsoleAudit
+    description: Consulta inmutable de auditoría en AMB-03 (0 PII)
+
+x-error-catalog:
+  - code: OK
+    numericValue: 0
+    httpStatus: 200
+  - code: VALIDATION_FAILED
+    numericValue: 100001
+    httpStatus: 400
+  - code: MALFORMED_REQUEST
+    numericValue: 100002
+    httpStatus: 400
+  - code: UNAUTHENTICATED
+    numericValue: 200001
+    httpStatus: 401
+  - code: INVALID_CREDENTIALS
+    numericValue: 200002
+    httpStatus: 401
+  - code: SCOPE_VIOLATION
+    numericValue: 200003
+    httpStatus: 403
+  - code: NO_PERMISSION
+    numericValue: 200004
+    httpStatus: 403
+  - code: ORGANIZATION_NOT_ACTIVE
+    numericValue: 200005
+    httpStatus: 403
+  - code: SECURITY_SIGNATURE_INVALID
+    numericValue: 200006
+    httpStatus: 401
+  - code: NOT_FOUND
+    numericValue: 300001
+    httpStatus: 404
+  - code: ALREADY_EXISTS
+    numericValue: 400001
+    httpStatus: 409
+  - code: TRANSITION_NOT_ALLOWED
+    numericValue: 400002
+    httpStatus: 409
+  - code: AVAILABILITY_ACTIVE_RESERVATIONS_CONFLICT
+    numericValue: 400401
+    httpStatus: 409
+  - code: BOOKING_CONFLICT
+    numericValue: 400501
+    httpStatus: 409
+  - code: BOOKING_CAPACITY_EXCEEDED
+    numericValue: 400502
+    httpStatus: 409
+  - code: EVENTS_IDEMPOTENCY_IN_PROGRESS
+    numericValue: 400801
+    httpStatus: 409
+  - code: CATALOG_RESOURCE_NOT_BOOKABLE
+    numericValue: 500301
+    httpStatus: 422
+  - code: CATALOG_HIERARCHY_DEPTH_EXCEEDED
+    numericValue: 500302
+    httpStatus: 422
+  - code: CATALOG_HIERARCHY_CYCLE_DETECTED
+    numericValue: 500303
+    httpStatus: 422
+  - code: AVAILABILITY_INVALID_INTERVAL
+    numericValue: 500401
+    httpStatus: 422
+  - code: AVAILABILITY_OUTSIDE_HOURS
+    numericValue: 500402
+    httpStatus: 422
+  - code: AVAILABILITY_RESOURCE_BLOCKED
+    numericValue: 500403
+    httpStatus: 422
+  - code: BOOKING_SERIES_LIMIT_EXCEEDED
+    numericValue: 500501
+    httpStatus: 422
+  - code: BOOKING_WAITLIST_FULL
+    numericValue: 500502
+    httpStatus: 422
+  - code: BOOKING_WAITLIST_SLOT_AVAILABLE
+    numericValue: 500503
+    httpStatus: 422
+  - code: POLICY_WINDOW_VIOLATED
+    numericValue: 500601
+    httpStatus: 422
+  - code: POLICY_QUOTA_EXCEEDED
+    numericValue: 500602
+    httpStatus: 422
+  - code: POLICY_CANCELLATION_WINDOW_EXPIRED
+    numericValue: 500603
+    httpStatus: 422
+  - code: POLICY_PENALTY_ACTIVE
+    numericValue: 500604
+    httpStatus: 422
+  - code: EVENTS_IDEMPOTENCY_CONFLICT
+    numericValue: 500801
+    httpStatus: 422
+  - code: PAYMENTS_REFUND_EXCEEDS_CHARGED
+    numericValue: 501001
+    httpStatus: 422
+  - code: RATE_LIMITED
+    numericValue: 600001
+    httpStatus: 429
+  - code: INTERNAL_ERROR
+    numericValue: 900001
+    httpStatus: 500
+  - code: SERVICE_UNAVAILABLE
+    numericValue: 900002
+    httpStatus: 503
+
+paths:
+  /api/v1/error-catalog:
+    get:
+      tags: [PlatformCatalog]
+      operationId: getErrorCatalog
+      summary: Consultar catálogo maestro de códigos de error FFMMCC
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkErrorCatalogList"
+
+  /api/v1/app/auth/login:
+    post:
+      tags: [AppAuth]
+      operationId: appLogin
+      summary: Autenticación local acotada a AMB-01
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalAuthCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkAuthTokenBundle"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/auth/refresh:
+    post:
+      tags: [AppAuth]
+      operationId: appRefresh
+      summary: Rotación de refresh token acotada a AMB-01
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkAuthTokenBundle"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/auth/logout:
+    post:
+      tags: [AppAuth]
+      operationId: appLogout
+      summary: Cierre de sesión AMB-01
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkVoid"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/auth/me:
+    get:
+      tags: [AppAuth]
+      operationId: appMe
+      summary: Perfil mínimo no PII del usuario autenticado en AMB-01
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkUserProfile"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/resource-types:
+    get:
+      tags: [AppCatalog]
+      operationId: appListResourceTypes
+      summary: Listar tipos de recurso activos en AMB-01
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - name: nature
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/ResourceNature"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResourceTypeList"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/resources:
+    get:
+      tags: [AppCatalog]
+      operationId: appListResources
+      summary: Listar recursos disponibles reservables en AMB-01 (D-12)
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/SizeParam"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkCatalogResourcePage"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/resources/{resourceId}/availability:
+    get:
+      tags: [AppReservations]
+      operationId: appGetEffectiveAvailability
+      summary: Consultar disponibilidad efectiva de un recurso (Niveles 1-5)
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ResourceIdPath"
+        - name: startAt
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: endAt
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          $ref: "#/components/responses/OkEffectiveAvailability"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/reservations:
+    post:
+      tags: [AppReservations]
+      operationId: appCreateReservation
+      summary: Crear reserva simple o compuesta atómica (1..n líneas, holder == requester) en AMB-01
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReservationCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservation"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [AppReservations]
+      operationId: appListOwnReservations
+      summary: Listar reservas propias del titular autenticado en AMB-01
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/SizeParam"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservationPage"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/reservations/{reservationId}:
+    get:
+      tags: [AppReservations]
+      operationId: appGetOwnReservation
+      summary: Consultar detalle de una reserva propia en AMB-01
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ReservationIdPath"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservation"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [AppReservations]
+      operationId: appModifyReservation
+      summary: Modificar íntegramente reserva simple o compuesta con rollback total en AMB-01
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ReservationIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModifyReservationCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservation"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/reservations/{reservationId}/cancel:
+    post:
+      tags: [AppReservations]
+      operationId: appCancelReservation
+      summary: Cancelar reserva propia (CANCELLED / líneas RELEASED)
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ReservationIdPath"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservation"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/app/reservations/{reservationId}/history:
+    get:
+      tags: [AppReservations]
+      operationId: appGetReservationHistory
+      summary: Consultar histórico inmutable de cambios de una reserva propia (0 PII)
+      security:
+        - bearerAppAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ReservationIdPath"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservationHistoryList"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/workspace/auth/login:
+    post:
+      tags: [WorkspaceAuth]
+      operationId: workspaceLogin
+      summary: Autenticación local acotada a AMB-02 (requiere vínculo PERSON activo)
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalAuthCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkAuthTokenBundle"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/workspace/auth/refresh:
+    post:
+      tags: [WorkspaceAuth]
+      operationId: workspaceRefresh
+      summary: Rotación de refresh token acotada a AMB-02
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkAuthTokenBundle"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/workspace/auth/logout:
+    post:
+      tags: [WorkspaceAuth]
+      operationId: workspaceLogout
+      summary: Cierre de sesión AMB-02
+      security:
+        - bearerWorkspaceAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkVoid"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/workspace/auth/me:
+    get:
+      tags: [WorkspaceAuth]
+      operationId: workspaceMe
+      summary: Perfil mínimo del profesional autenticado en AMB-02
+      security:
+        - bearerWorkspaceAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkUserProfile"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/workspace/resources/{resourceId}/blocks:
+    post:
+      tags: [WorkspaceOperations]
+      operationId: workspaceCreateSelfBlock
+      summary: Registrar bloqueo temporal sobre el propio recurso PERSON vinculado (AMB-02)
+      security:
+        - bearerWorkspaceAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ResourceIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTemporalBlockCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkTemporalBlock"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/workspace/agenda:
+    get:
+      tags: [WorkspaceOperations]
+      operationId: workspaceGetAgenda
+      summary: Consultar agenda propia del recurso PERSON vinculado (AMB-02, 0 PII)
+      security:
+        - bearerWorkspaceAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          $ref: "#/components/responses/OkProfessionalAgenda"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/workspace/sessions/cancel:
+    post:
+      tags: [WorkspaceOperations]
+      operationId: workspaceCancelSession
+      summary: Cancelar sesión propia en cascada liberando todas las reservas afectadas (RN-RES-012, AC-022)
+      security:
+        - bearerWorkspaceAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelProfessionalSessionCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkProfessionalSessionCancelResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/auth/login:
+    post:
+      tags: [ConsoleAuth]
+      operationId: consoleLogin
+      summary: Autenticación local acotada a AMB-03 (MG / AD)
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalAuthCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkAuthTokenBundle"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/auth/refresh:
+    post:
+      tags: [ConsoleAuth]
+      operationId: consoleRefresh
+      summary: Rotación de refresh token acotada a AMB-03
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkAuthTokenBundle"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/auth/logout:
+    post:
+      tags: [ConsoleAuth]
+      operationId: consoleLogout
+      summary: Cierre de sesión AMB-03
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkVoid"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/auth/me:
+    get:
+      tags: [ConsoleAuth]
+      operationId: consoleMe
+      summary: Perfil mínimo del gestor/administrador en AMB-03
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkUserProfile"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/users:
+    post:
+      tags: [ConsoleUsers]
+      operationId: consoleCreateUser
+      summary: Crear usuario con rol único y PII Vault ([Solo AD])
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateConsoleUserCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkUserManagement"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [ConsoleUsers]
+      operationId: consoleListUsers
+      summary: Listar usuarios con hidratación PII en AMB-03 (MG lectura, AD lectura/mutación)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/SizeParam"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkUserManagementPage"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/users/{userId}:
+    get:
+      tags: [ConsoleUsers]
+      operationId: consoleGetUser
+      summary: Consultar usuario individual con PII autorizada en AMB-03
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/UserIdPath"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkUserManagement"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    patch:
+      tags: [ConsoleUsers]
+      operationId: consolePatchUser
+      summary: Actualizar rol, estado o vínculo PERSON ([Solo AD])
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/UserIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchConsoleUserCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkUserManagement"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/resource-types:
+    post:
+      tags: [ConsoleCatalog]
+      operationId: consoleCreateResourceType
+      summary: Crear tipo de recurso bajo las 5 naturalezas (D-10)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateResourceTypeCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResourceType"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [ConsoleCatalog]
+      operationId: consoleListResourceTypes
+      summary: Listar tipos de recurso en AMB-03
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - name: nature
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/ResourceNature"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResourceTypeList"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/resources:
+    post:
+      tags: [ConsoleCatalog]
+      operationId: consoleCreateResource
+      summary: Crear recurso de catálogo en AMB-03
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateResourceCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkCatalogResource"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [ConsoleCatalog]
+      operationId: consoleListResources
+      summary: Listar recursos de catálogo en AMB-03
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/SizeParam"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkCatalogResourcePage"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/resources/{resourceId}/status:
+    patch:
+      tags: [ConsoleCatalog]
+      operationId: consolePatchResourceStatus
+      summary: Cambiar estado de recurso (AVAILABLE / DISABLED)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ResourceIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchResourceStatusCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkCatalogResource"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/resources/{resourceId}/schedules:
+    put:
+      tags: [ConsoleAvailability]
+      operationId: consoleReplaceWeeklySchedule
+      summary: Reemplazar horario recurrente semanal de un recurso (zona IANA, MDD-008)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ResourceIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/WeeklyScheduleEntry"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkRecurringScheduleSlotList"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [ConsoleAvailability]
+      operationId: consoleListWeeklySchedules
+      summary: Consultar horarios semanales de un recurso
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ResourceIdPath"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkRecurringScheduleSlotList"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/resources/{resourceId}/exceptions:
+    post:
+      tags: [ConsoleAvailability]
+      operationId: consoleCreateException
+      summary: Crear excepción de calendario CLOSED o CUSTOM_HOURS (Nivel 3 D-5)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ResourceIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCalendarExceptionCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkCalendarException"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [ConsoleAvailability]
+      operationId: consoleListExceptions
+      summary: Listar excepciones de calendario de un recurso
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ResourceIdPath"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkCalendarExceptionList"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/resources/{resourceId}/blocks:
+    post:
+      tags: [ConsoleAvailability]
+      operationId: consoleCreateBlock
+      summary: Registrar bloqueo temporal base sobre un recurso
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ResourceIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTemporalBlockCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkTemporalBlock"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/blocks/{blockId}/release:
+    post:
+      tags: [ConsoleAvailability]
+      operationId: consoleReleaseBlock
+      summary: Liberar lógicamente un bloqueo temporal activo (0 DELETE)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/BlockIdPath"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkTemporalBlock"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/reservations:
+    post:
+      tags: [ConsoleReservations]
+      operationId: consoleCreateAssistedReservation
+      summary: Crear reserva asistida simple o compuesta (requester != holder, AMB-03)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReservationCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservation"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [ConsoleReservations]
+      operationId: consoleListReservations
+      summary: Listar reservas de la organización hidratadas en O(1) por lotes (DTD-005)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - name: holderUserId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/SizeParam"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkBackOfficeReservationPage"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/reservations/{reservationId}:
+    put:
+      tags: [ConsoleReservations]
+      operationId: consoleModifyReservation
+      summary: Modificar reserva asistida/gestionada con rollback total en AMB-03
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ReservationIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModifyReservationCommand"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservation"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/reservations/{reservationId}/cancel:
+    post:
+      tags: [ConsoleReservations]
+      operationId: consoleCancelReservation
+      summary: Cancelar reserva desde Consola de Gestión (cancellationSource = MANAGEMENT)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/ReservationIdPath"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkReservation"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/console/audit-logs:
+    get:
+      tags: [ConsoleAudit]
+      operationId: consoleListAuditLogs
+      summary: Consultar pista de auditoría inmutable filtrable en AMB-03 (0 PII persistido)
+      security:
+        - bearerConsoleAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - name: actorId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: operationCode
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditOutcome"
+        - name: correlationId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: fromOccurredAt
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: toOccurredAt
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/SizeParam"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkAuditLogPage"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+components:
+  securitySchemes:
+    bearerAppAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token emitido en /api/v1/app/auth/** con operationalScope = AMB_01_CLIENT
+    bearerWorkspaceAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token emitido en /api/v1/workspace/auth/** con operationalScope = AMB_02_PROFESSIONAL
+    bearerConsoleAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token emitido en /api/v1/console/auth/** con operationalScope = AMB_03_MANAGEMENT
+
+  parameters:
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Identificador de trazabilidad (<= 128 chars [A-Za-z0-9._-]; se regenera UUID si es inválido)
+      schema:
+        type: string
+        maxLength: 128
+        pattern: "^[A-Za-z0-9._-]+$"
+    PageParam:
+      name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+        default: 1
+        minimum: 1
+    SizeParam:
+      name: size
+      in: query
+      required: false
+      schema:
+        type: integer
+        default: 20
+        minimum: 1
+        maximum: 100
+    ResourceIdPath:
+      name: resourceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ReservationIdPath:
+      name: reservationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    UserIdPath:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BlockIdPath:
+      name: blockId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    ErrorResponse:
+      description: Respuesta de error normalizada mediante ResponseWrapper KO (0 fugas técnicas)
+      headers:
+        X-Request-Id:
+          required: true
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ResponseWrapperError"
+    OkVoid:
+      description: Respuesta OK sin payload de datos
+      headers:
+        X-Request-Id:
+          required: true
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ResponseWrapperVoid"
+    OkErrorCatalogList:
+      description: Catálogo maestro de códigos FFMMCC
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ErrorCatalogEntry"
+    OkAuthTokenBundle:
+      description: Tokens JWT + refresh acotados al ámbito del canal
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AuthTokenBundle"
+    OkUserProfile:
+      description: Perfil mínimo de sesión
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/UserProfile"
+    OkUserManagement:
+      description: Ficha administrativa de usuario hidratada desde PII Vault
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/UserManagement"
+    OkUserManagementPage:
+      description: Página de usuarios hidratados
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/PageResponse"
+                      - type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/UserManagement"
+    OkResourceType:
+      description: Tipo de recurso
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ResourceType"
+    OkResourceTypeList:
+      description: Lista de tipos de recurso
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ResourceType"
+    OkCatalogResource:
+      description: Recurso de catálogo
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CatalogResource"
+    OkCatalogResourcePage:
+      description: Página de recursos de catálogo
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/PageResponse"
+                      - type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/CatalogResource"
+    OkRecurringScheduleSlotList:
+      description: Franjas horarias recurrentes semanales
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RecurringScheduleSlot"
+    OkCalendarException:
+      description: Excepción de calendario creada
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CalendarException"
+    OkCalendarExceptionList:
+      description: Lista de excepciones de calendario
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CalendarException"
+    OkTemporalBlock:
+      description: Bloqueo temporal
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/TemporalBlock"
+    OkEffectiveAvailability:
+      description: Disponibilidad efectiva calculada (D-5)
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/EffectiveAvailability"
+    OkReservation:
+      description: Reserva simple o compuesta
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Reservation"
+    OkReservationPage:
+      description: Página de reservas del titular
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/PageResponse"
+                      - type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/Reservation"
+    OkBackOfficeReservationPage:
+      description: Página de reservas de consola hidratadas por lotes O(1)
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/PageResponse"
+                      - type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/BackOfficeReservation"
+    OkProfessionalAgenda:
+      description: Agenda propia del profesional en AMB-02
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ProfessionalAgenda"
+    OkProfessionalSessionCancelResult:
+      description: Resultado consolidado de cancelación en cascada de sesión profesional
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ProfessionalSessionCancelResult"
+    OkReservationHistoryList:
+      description: Histórico inmutable de transiciones de una reserva
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ReservationHistoryEntry"
+    OkAuditLogPage:
+      description: Página de asientos inmutables de auditoría
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ResponseWrapper"
+              - type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/PageResponse"
+                      - type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/AuditLogEntry"
+
+  schemas:
+    ResponseWrapper:
+      type: object
+      required: [code, requestId, timestamp, description]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        requestId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        description:
+          type: string
+        data: {}
+
+    ResponseWrapperVoid:
+      type: object
+      required: [code, requestId, timestamp, description]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        requestId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        description:
+          type: string
+
+    ResponseWrapperError:
+      type: object
+      required: [code, requestId, timestamp, errors]
+      properties:
+        code:
+          type: integer
+          minimum: 1
+        requestId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        errors:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ErrorDetail"
+
+    ErrorDetail:
+      type: object
+      required: [message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+
+    PageResponse:
+      type: object
+      required: [items, page, size, totalItems, totalPages]
+      properties:
+        items:
+          type: array
+          items: {}
+        page:
+          type: integer
+        size:
+          type: integer
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+
+    ErrorCatalogEntry:
+      type: object
+      required: [id, code, numericValue, familyCode, moduleCode, httpStatus, defaultMessage, active, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        numericValue:
+          type: integer
+        familyCode:
+          type: integer
+        moduleCode:
+          type: integer
+        httpStatus:
+          type: integer
+        defaultMessage:
+          type: string
+        active:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    OperationalScope:
+      type: string
+      enum: [PLATFORM, AMB_01_CLIENT, AMB_02_PROFESSIONAL, AMB_03_MANAGEMENT, EXTERNAL_CLIENT]
+
+    UserRole:
+      type: string
+      enum: [AD, MG, EM, US]
+
+    IdentityStatus:
+      type: string
+      enum: [ACTIVE, INACTIVE, DELETED_GDPR]
+
+    ResourceNature:
+      type: string
+      enum: [SPACE, EQUIPMENT, PERSON, GENERIC_OBJECT, CUSTOM]
+
+    ResourceStatus:
+      type: string
+      enum: [AVAILABLE, DISABLED]
+
+    ExceptionType:
+      type: string
+      enum: [CLOSED, CUSTOM_HOURS]
+
+    BlockOrigin:
+      type: string
+      enum: [MANUAL, MAINTENANCE, SYSTEM, CALENDAR]
+
+    ReservationStatus:
+      type: string
+      enum: [CONFIRMED, PENDING, CANCELLED, REJECTED, EXPIRED, COMPLETED, NO_SHOW]
+
+    HistoryChangeType:
+      type: string
+      enum: [CREATED, MODIFIED, APPROVED, REJECTED, EXPIRED, CANCELLED, COMPLETED, NO_SHOW]
+
+    AuditOutcome:
+      type: string
+      enum: [ACCEPTED, REJECTED]
+
+    ActorType:
+      type: string
+      enum: [USER, PLATFORM_ADMIN, EXTERNAL_CLIENT, SYSTEM]
+
+    TimeInterval:
+      type: object
+      required: [startAt, endAt]
+      properties:
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+
+    LocalAuthCommand:
+      type: object
+      required: [email, password]
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+
+    RefreshTokenCommand:
+      type: object
+      required: [refreshToken]
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        refreshToken:
+          type: string
+
+    LogoutCommand:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+
+    AuthTokenBundle:
+      type: object
+      required: [tokenType, accessToken, accessExpiresAt, refreshToken, refreshExpiresAt, operationalScope, organizationId, userId, role]
+      properties:
+        tokenType:
+          type: string
+        accessToken:
+          type: string
+        accessExpiresAt:
+          type: string
+          format: date-time
+        refreshToken:
+          type: string
+        refreshExpiresAt:
+          type: string
+          format: date-time
+        operationalScope:
+          $ref: "#/components/schemas/OperationalScope"
+        organizationId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/UserRole"
+
+    UserProfile:
+      type: object
+      required: [userId, organizationId, role, status, operationalScope]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        organizationId:
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/UserRole"
+        status:
+          $ref: "#/components/schemas/IdentityStatus"
+        operationalScope:
+          $ref: "#/components/schemas/OperationalScope"
+        linkedPersonResourceId:
+          type: string
+          format: uuid
+
+    CreateConsoleUserCommand:
+      type: object
+      required: [role, email, fullName, rawPassword]
+      properties:
+        role:
+          $ref: "#/components/schemas/UserRole"
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        phone:
+          type: string
+        rawPassword:
+          type: string
+          format: password
+        linkedPersonResourceId:
+          type: string
+          format: uuid
+
+    PatchConsoleUserCommand:
+      type: object
+      properties:
+        role:
+          $ref: "#/components/schemas/UserRole"
+        status:
+          $ref: "#/components/schemas/IdentityStatus"
+        linkedPersonResourceId:
+          type: string
+          format: uuid
+        clearPersonLink:
+          type: boolean
+
+    UserManagement:
+      type: object
+      required: [id, role, status, email, fullName, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/UserRole"
+        status:
+          $ref: "#/components/schemas/IdentityStatus"
+        linkedPersonResourceId:
+          type: string
+          format: uuid
+        email:
+          type: string
+        fullName:
+          type: string
+        phone:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        deletedAt:
+          type: string
+          format: date-time
+
+    CreateResourceTypeCommand:
+      type: object
+      required: [code, name, nature]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        nature:
+          $ref: "#/components/schemas/ResourceNature"
+
+    ResourceType:
+      type: object
+      required: [id, code, name, nature, active, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        nature:
+          $ref: "#/components/schemas/ResourceNature"
+        active:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateResourceCommand:
+      type: object
+      required: [resourceTypeId, code, name, capacity]
+      properties:
+        resourceTypeId:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        capacity:
+          type: integer
+          minimum: 1
+        requiresApproval:
+          type: boolean
+        allowProfessionalApproval:
+          type: boolean
+        linkedUserId:
+          type: string
+          format: uuid
+
+    PatchResourceStatusCommand:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/ResourceStatus"
+
+    CatalogResource:
+      type: object
+      required: [id, resourceTypeId, code, name, status, capacity, requiresApproval, allowProfessionalApproval, rootId, hierarchyPath, depth, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        resourceTypeId:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        status:
+          $ref: "#/components/schemas/ResourceStatus"
+        capacity:
+          type: integer
+        requiresApproval:
+          type: boolean
+        allowProfessionalApproval:
+          type: boolean
+        parentId:
+          type: string
+          format: uuid
+        rootId:
+          type: string
+          format: uuid
+        hierarchyPath:
+          type: string
+        depth:
+          type: integer
+        linkedUserId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    WeeklyScheduleEntry:
+      type: object
+      required: [dayOfWeek, startLocalTime, endLocalTime]
+      properties:
+        dayOfWeek:
+          type: integer
+          minimum: 1
+          maximum: 7
+        startLocalTime:
+          type: string
+        endLocalTime:
+          type: string
+        validFrom:
+          type: string
+          format: date
+        validUntil:
+          type: string
+          format: date
+
+    RecurringScheduleSlot:
+      type: object
+      required: [id, resourceId, dayOfWeek, startLocalTime, endLocalTime, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        resourceId:
+          type: string
+          format: uuid
+        dayOfWeek:
+          type: integer
+        startLocalTime:
+          type: string
+        endLocalTime:
+          type: string
+        validFrom:
+          type: string
+          format: date
+        validUntil:
+          type: string
+          format: date
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateCalendarExceptionCommand:
+      type: object
+      required: [exceptionDate, type]
+      properties:
+        exceptionDate:
+          type: string
+          format: date
+        type:
+          $ref: "#/components/schemas/ExceptionType"
+        startLocalTime:
+          type: string
+        endLocalTime:
+          type: string
+        reason:
+          type: string
+
+    CalendarException:
+      type: object
+      required: [id, resourceId, exceptionDate, type, createdByUserId, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        resourceId:
+          type: string
+          format: uuid
+        exceptionDate:
+          type: string
+          format: date
+        type:
+          $ref: "#/components/schemas/ExceptionType"
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        reason:
+          type: string
+        createdByUserId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateTemporalBlockCommand:
+      type: object
+      required: [origin, startAt, endAt, forcedConfirmation]
+      properties:
+        origin:
+          $ref: "#/components/schemas/BlockOrigin"
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        forcedConfirmation:
+          type: boolean
+        externalCalendarEventId:
+          type: string
+        reason:
+          type: string
+
+    TemporalBlock:
+      type: object
+      required: [id, resourceId, blockOrigin, startAt, endAt, forcedConfirmation, active, createdByUserId, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        resourceId:
+          type: string
+          format: uuid
+        blockOrigin:
+          $ref: "#/components/schemas/BlockOrigin"
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        forcedConfirmation:
+          type: boolean
+        externalCalendarEventId:
+          type: string
+        reason:
+          type: string
+        active:
+          type: boolean
+        createdByUserId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        releasedAt:
+          type: string
+          format: date-time
+
+    EffectiveAvailability:
+      type: object
+      required: [resourceId, resourceStatus, capacity, rangeStart, rangeEnd, availableWindows]
+      properties:
+        resourceId:
+          type: string
+          format: uuid
+        resourceStatus:
+          $ref: "#/components/schemas/ResourceStatus"
+        capacity:
+          type: integer
+        rangeStart:
+          type: string
+          format: date-time
+        rangeEnd:
+          type: string
+          format: date-time
+        availableWindows:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimeInterval"
+
+    ReservationLineRequest:
+      type: object
+      required: [resourceId, startAt, endAt]
+      properties:
+        resourceId:
+          type: string
+          format: uuid
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        requestedUnits:
+          type: integer
+          default: 1
+
+    CreateReservationCommand:
+      type: object
+      description: Admite 1..n líneas en lines[] o campos planos de 1 línea para compatibilidad MVP-0/1
+      properties:
+        resourceId:
+          type: string
+          format: uuid
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        requestedUnits:
+          type: integer
+          default: 1
+        requestedHolderId:
+          type: string
+          format: uuid
+        lines:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ReservationLineRequest"
+
+    ModifyReservationCommand:
+      type: object
+      description: Admite 1..n líneas en lines[] o campos planos de 1 línea
+      properties:
+        resourceId:
+          type: string
+          format: uuid
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        requestedUnits:
+          type: integer
+          default: 1
+        lines:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ReservationLineRequest"
+
+    ReservationLineItem:
+      type: object
+      required: [id, reservationId, lineNumber, resourceId, resourceRootId, startAt, endAt, requestedUnits, exclusive, status, lineAmountMinor, currencyCode]
+      properties:
+        id:
+          type: string
+          format: uuid
+        reservationId:
+          type: string
+          format: uuid
+        lineNumber:
+          type: integer
+        resourceId:
+          type: string
+          format: uuid
+        resourceRootId:
+          type: string
+          format: uuid
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        requestedUnits:
+          type: integer
+        exclusive:
+          type: boolean
+        status:
+          type: string
+          enum: [ACTIVE, RELEASED, CANCELLED]
+        lineAmountMinor:
+          type: integer
+          format: int64
+        currencyCode:
+          type: string
+
+    Reservation:
+      type: object
+      required: [id, requesterId, holderId, originScope, status, totalAmountMinor, currencyCode, paymentStatus, attendanceStatus, version, createdAt, updatedAt, lines]
+      properties:
+        id:
+          type: string
+          format: uuid
+        requesterId:
+          type: string
+          format: uuid
+        holderId:
+          type: string
+          format: uuid
+        originScope:
+          $ref: "#/components/schemas/OperationalScope"
+        status:
+          $ref: "#/components/schemas/ReservationStatus"
+        pendingReason:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        totalAmountMinor:
+          type: integer
+          format: int64
+        currencyCode:
+          type: string
+        paymentStatus:
+          type: string
+        attendanceStatus:
+          type: string
+        version:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReservationLineItem"
+
+    ReservationActorSummary:
+      type: object
+      required: [userId, displayName, anonymized]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        anonymized:
+          type: boolean
+
+    BackOfficeReservation:
+      type: object
+      required: [reservation, requesterSummary, holderSummary]
+      properties:
+        reservation:
+          $ref: "#/components/schemas/Reservation"
+        requesterSummary:
+          $ref: "#/components/schemas/ReservationActorSummary"
+        holderSummary:
+          $ref: "#/components/schemas/ReservationActorSummary"
+
+    AgendaSessionItem:
+      type: object
+      required: [reservationId, lineId, lineNumber, reservationStatus, attendanceStatus, holderId, requesterId, startAt, endAt, requestedUnits]
+      properties:
+        reservationId:
+          type: string
+          format: uuid
+        lineId:
+          type: string
+          format: uuid
+        lineNumber:
+          type: integer
+        reservationStatus:
+          $ref: "#/components/schemas/ReservationStatus"
+        attendanceStatus:
+          type: string
+        holderId:
+          type: string
+          format: uuid
+        requesterId:
+          type: string
+          format: uuid
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        requestedUnits:
+          type: integer
+
+    ProfessionalAgenda:
+      type: object
+      required: [personResourceId, resourceCode, resourceName, items]
+      properties:
+        personResourceId:
+          type: string
+          format: uuid
+        resourceCode:
+          type: string
+        resourceName:
+          type: string
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgendaSessionItem"
+
+    CancelProfessionalSessionCommand:
+      type: object
+      required: [resourceId, sessionStartAt, sessionEndAt]
+      properties:
+        resourceId:
+          type: string
+          format: uuid
+        sessionStartAt:
+          type: string
+          format: date-time
+        sessionEndAt:
+          type: string
+          format: date-time
+        reason:
+          type: string
+
+    ProfessionalSessionCancelResult:
+      type: object
+      required: [sessionResourceId, sessionStartAt, sessionEndAt, cancelledReservationsCount, cancelledReservationIds, affectedHolderUserIds, notificationsEmitted]
+      properties:
+        sessionResourceId:
+          type: string
+          format: uuid
+        sessionStartAt:
+          type: string
+          format: date-time
+        sessionEndAt:
+          type: string
+          format: date-time
+        cancelledReservationsCount:
+          type: integer
+        cancelledReservationIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        affectedHolderUserIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        notificationsEmitted:
+          type: integer
+
+    ReservationHistoryEntry:
+      type: object
+      required: [id, reservationId, changeType, newStatus, actorType, operationalScope, snapshotAfterJson, occurredAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        reservationId:
+          type: string
+          format: uuid
+        changeType:
+          $ref: "#/components/schemas/HistoryChangeType"
+        previousStatus:
+          type: string
+        newStatus:
+          type: string
+        actorType:
+          $ref: "#/components/schemas/ActorType"
+        requesterId:
+          type: string
+          format: uuid
+        holderId:
+          type: string
+          format: uuid
+        operationalScope:
+          $ref: "#/components/schemas/OperationalScope"
+        snapshotBeforeJson:
+          type: string
+        snapshotAfterJson:
+          type: string
+        correlationId:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+
+    AuditActorSummary:
+      type: object
+      required: [userId, displayName, anonymized]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        anonymized:
+          type: boolean
+
+    AuditLogEntry:
+      type: object
+      required: [id, correlationId, operationCode, targetEntityType, actorType, operationalScope, outcome, detailsJson, occurredAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        correlationId:
+          type: string
+        operationCode:
+          type: string
+        targetEntityType:
+          type: string
+        targetEntityId:
+          type: string
+          format: uuid
+        actorType:
+          $ref: "#/components/schemas/ActorType"
+        requesterId:
+          type: string
+          format: uuid
+        requesterSummary:
+          $ref: "#/components/schemas/AuditActorSummary"
+        holderId:
+          type: string
+          format: uuid
+        holderSummary:
+          $ref: "#/components/schemas/AuditActorSummary"
+        actorRole:
+          type: string
+        operationalScope:
+          $ref: "#/components/schemas/OperationalScope"
+        outcome:
+          $ref: "#/components/schemas/AuditOutcome"
+        rejectionCategory:
+          type: string
+        violatedRuleOrPolicyId:
+          type: string
+        detailsJson:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
