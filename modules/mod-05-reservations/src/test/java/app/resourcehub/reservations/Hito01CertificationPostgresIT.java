@@ -231,6 +231,7 @@ class Hito01CertificationPostgresIT {
         CatalogResource equipRes = createResource(adminConsole, typeEquip.id(), "EQ-H1", "Camilla H1", null);
         CatalogResource p1Res = createResource(adminConsole, typePerson.id(), "PE-H1-1", "Fisio Uno", em1.id());
         CatalogResource p2Res = createResource(adminConsole, typePerson.id(), "PE-H1-2", "Fisio Dos", em2.id());
+        CatalogResource pMgRes = createResource(adminConsole, typePerson.id(), "PE-H1-MG", "Gestora Fisio", mg.id());
         CatalogResource genRes = createResource(adminConsole, typeGen.id(), "GN-H1", "Taquilla H1", null);
         CatalogResource custRes = createResource(adminConsole, typeCustom.id(), "CS-H1", "Sala Custom H1", null);
 
@@ -251,7 +252,7 @@ class Hito01CertificationPostgresIT {
         app.resourcehub.access.api.A.consoleUsers().patchUser(
             adminConsole,
             mg.id(),
-            new PatchConsoleUserCommand(null, null, p1Res.id(), false),
+            new PatchConsoleUserCommand(null, null, pMgRes.id(), false),
             "hito01-link-mg-opt",
             FIXED_CLOCK
         );
