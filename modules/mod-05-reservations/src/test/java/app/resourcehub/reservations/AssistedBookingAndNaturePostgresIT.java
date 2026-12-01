@@ -199,6 +199,15 @@ class AssistedBookingAndNaturePostgresIT {
             FIXED_CLOCK
         ).data();
 
+        UserManagement linkedEmployee = app.resourcehub.access.api.A.consoleUsers().patchUser(
+            adminActor,
+            employeeUser.id(),
+            new PatchConsoleUserCommand(null, null, personResource.id(), false),
+            "req-link-specialist",
+            FIXED_CLOCK
+        ).data();
+        assertThat(linkedEmployee.linkedPersonResourceId()).isEqualTo(personResource.id());
+
         List<WeeklyScheduleEntry> mondaySchedule = List.of(
             new WeeklyScheduleEntry(1, LocalTime.of(8, 0), LocalTime.of(20, 0), null, null)
         );
@@ -386,18 +395,18 @@ class AssistedBookingAndNaturePostgresIT {
     private static void assertAuditLoggedAndNoPiiInReservationSchema() throws SQLException {
         try (Connection conn = dbaApiDataSource.getConnection()) {
             try (PreparedStatement auditStmt = conn.prepareStatement(
-                "SELECT status FROM traceability.audit_log WHERE correlation_id = ?"
+                "SELECT outcome FROM traceability.audit_log WHERE correlation_id = ?"
             )) {
                 auditStmt.setString(1, "req-assisted-person");
                 try (ResultSet rs = auditStmt.executeQuery()) {
                     assertThat(rs.next()).isTrue();
-                    assertThat(rs.getString("status")).isEqualTo("ACCEPTED");
+                    assertThat(rs.getString("outcome")).isEqualTo("ACCEPTED");
                 }
             }
             try (PreparedStatement piiStmt = conn.prepareStatement("""
                 SELECT COUNT(*)
                 FROM information_schema.columns
-                WHERE table_schema = 'reservation'
+                WHERE table_schema = 'reservations'
                   AND column_name IN ('email', 'full_name', 'phone', 'dni', 'tax_id', 'password_hash')
                 """
             );
