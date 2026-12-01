@@ -14,7 +14,9 @@ Repositorio oficial de código de **ResourceHub** (`Java 21 LTS`, `Spring Boot 4
 - `.github/`: Workflows de CI/CD (`ci-pr.yml`, `ci-develop.yml`, `ci-main.yml`, `ci-maintenance.yml`), Dependabot (dirigido a `develop`) y plantillas de Issues/PRs.
 - `.idea/` y `.editorconfig`: Configuración compartida para **IntelliJ IDEA** (UTF-8, Java 21, estilo sin wildcard imports y Run Configuration de verificación).
 - `config/`: Reglas de análisis estático (`checkstyle.xml`) y plantillas `.example` de conexión a base de datos y Flyway.
+- `contracts/`: Contrato congelado OpenAPI 3.1.0 (`resourcehub-api-v1.yaml`).
 - `db/migration/`: Migraciones versionadas de Flyway sobre PostgreSQL 16+.
+- `frontend/`: Monorepo TypeScript XF (`packages/shared-ui-contracts`, `apps/web-cliente` `EXP-01` `AMB-01` y `apps/backoffice` `EXP-02` `AMB-02`/`AMB-03`) + suites Playwright (`make frontend-verify`).
 - `modules/`: Los 12 módulos del reactor Maven (`mod-11-shared`, `comp-gw-gateway` y `mod-01-platform` a `mod-10-payments`).
 - `scripts/`: Automatización local (`dev.sh`, `validate-branch-flow.sh`, `setup-env.sh`, `init-neon-db.sh`, `flyway-manage.sh`, `validate-environment.sh`, `security-scan.sh`, `package-artifact.sh`).
 

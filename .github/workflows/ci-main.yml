@@ -1,11 +1,6 @@
 # ==============================================================================
 # ResourceHub — Workflow CI/CD de Producción (`main` y tags `v*`, DEC-099)
 # ==============================================================================
-# `main` es el entorno estable de PRODUCCIÓN. Solo recibe promociones desde
-# `develop` (Preproducción validada) o correcciones urgentes `hotfix/*`.
-# Ejecuta la verificación completa tras integrar en `main` y genera el artefacto
-# reproducible de Producción con manifiesto y checksums `SHA-256` (`retention-days: 5`).
-# ==============================================================================
 name: CI/CD — Main (Production) Verification & Reproducible Artifact
 
 on:
@@ -53,5 +48,41 @@ jobs:
         with:
           name: resourcehub-prod-dist-${{ github.sha }}
           path: target/dist/
+          retention-days: 5
+          if-no-files-found: error
+
+  verify-and-package-frontend:
+    name: Production Frontend Verify & Build (Node 22)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v7
+
+      - name: 2. Set up Node.js 22 LTS with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 3. Install frontend dependencies & Playwright Chromium
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: 4. Verify Frontend Quality Gates
+        working-directory: frontend
+        run: npm run verify
+
+      - name: 5. Upload Production Frontend Bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: resourcehub-prod-frontend-${{ github.sha }}
+          path: |
+            frontend/apps/web-cliente/dist/
+            frontend/apps/backoffice/dist/
           retention-days: 5
           if-no-files-found: error

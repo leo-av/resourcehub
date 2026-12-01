@@ -1,0 +1,27 @@
+import { ClockBusiness } from './logic/device/ClockBusiness.ts';
+import { SessionStorageBusiness } from './logic/device/SessionStorageBusiness.ts';
+import { ConsoleAuditBusiness } from './logic/instance/ConsoleAuditBusiness.ts';
+import { ConsoleAuthBusiness } from './logic/instance/ConsoleAuthBusiness.ts';
+import { ConsoleBookingBusiness } from './logic/instance/ConsoleBookingBusiness.ts';
+import { ConsoleCatalogBusiness } from './logic/instance/ConsoleCatalogBusiness.ts';
+import { WorkspaceAgendaBusiness } from './logic/instance/WorkspaceAgendaBusiness.ts';
+
+const storage = new SessionStorageBusiness();
+const clock = new ClockBusiness();
+
+export const B = {
+  workspaceAgenda: new WorkspaceAgendaBusiness(storage),
+  consoleAuth: new ConsoleAuthBusiness(storage),
+  consoleCatalog: new ConsoleCatalogBusiness(),
+  consoleBooking: new ConsoleBookingBusiness(),
+  consoleAudit: new ConsoleAuditBusiness(),
+  clock,
+
+  init(): void {
+    storage.clearAll();
+  },
+
+  terminate(): void {
+    storage.clearAll();
+  },
+};
