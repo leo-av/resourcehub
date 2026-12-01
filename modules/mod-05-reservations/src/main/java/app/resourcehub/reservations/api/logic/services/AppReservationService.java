@@ -159,6 +159,7 @@ public class AppReservationService {
             return 404;
         }
         if (code == ErrorCode.BOOKING_CONFLICT
+            || code == ErrorCode.BOOKING_CAPACITY_EXCEEDED
             || code == ErrorCode.ALREADY_EXISTS
             || code == ErrorCode.TRANSITION_NOT_ALLOWED) {
             return 409;

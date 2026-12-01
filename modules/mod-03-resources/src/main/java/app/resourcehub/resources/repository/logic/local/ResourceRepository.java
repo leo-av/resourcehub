@@ -201,6 +201,31 @@ public class ResourceRepository extends PostgresRepository {
         }, "ResourceRepository.updateStatus");
     }
 
+    public StoredResource updateCapacity(UUID id, int capacity, Instant updatedAt) {
+        String sql = """
+            UPDATE resources.resource
+            SET capacity = ?, updated_at = ?
+            WHERE id = ?
+            RETURNING id, resource_type_id, code, name, description, status, capacity,
+                      requires_approval, allow_professional_approval, parent_id, root_id,
+                      hierarchy_path::text AS hierarchy_path_text, depth, linked_user_id,
+                      created_at, updated_at
+            """;
+        return executeWithConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setInt(1, capacity);
+                ps.setTimestamp(2, Timestamp.from(updatedAt));
+                ps.setObject(3, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        throw new SQLException("Resource not found: " + id);
+                    }
+                    return mapRow(rs);
+                }
+            }
+        }, "ResourceRepository.updateCapacity");
+    }
+
     public List<StoredResource> findByLinkedUserId(UUID linkedUserId) {
         String sql = BASE_SELECT + " WHERE linked_user_id = ? ORDER BY created_at ASC, id ASC";
         return executeWithConnection(conn -> {

@@ -7,6 +7,7 @@ import app.resourcehub.resources.business.structs.CatalogPage;
 import app.resourcehub.resources.business.structs.CatalogResource;
 import app.resourcehub.resources.business.structs.CreateResourceCommand;
 import app.resourcehub.resources.business.structs.CreateResourceTypeCommand;
+import app.resourcehub.resources.business.structs.PatchResourceCommand;
 import app.resourcehub.resources.business.structs.PatchResourceStatusCommand;
 import app.resourcehub.resources.business.structs.ResourceType;
 import app.resourcehub.resources.business.structs.ResourcesBusinessException;
@@ -103,6 +104,30 @@ public class ConsoleCatalogService {
         return ResponseWrapper.ok("OK", updated, effectiveRequestId(requestId), effectiveClock(clock).instant());
     }
 
+    public ResponseWrapper<CatalogResource> patchResource(
+        ActorContext actor,
+        UUID resourceId,
+        PatchResourceCommand command,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        if (command == null || (command.capacity() == null && command.status() == null)) {
+            throw new ResourcesBusinessException(
+                ErrorCode.VALIDATION_FAILED,
+                "PatchResourceCommand must specify capacity and/or status"
+            );
+        }
+        CatalogResource updated = null;
+        if (command.capacity() != null) {
+            updated = B.resources().updateCapacity(resourceId, command.capacity());
+        }
+        if (command.status() != null) {
+            updated = B.resources().transitionStatus(resourceId, command.status());
+        }
+        return ResponseWrapper.ok("OK", updated, effectiveRequestId(requestId), effectiveClock(clock).instant());
+    }
+
     public ResponseWrapper<PageResponse<CatalogResource>> listResources(
         ActorContext actor,
         int page,
@@ -164,7 +189,9 @@ public class ConsoleCatalogService {
         if (code == ErrorCode.NOT_FOUND) {
             return 404;
         }
-        if (code == ErrorCode.ALREADY_EXISTS || code == ErrorCode.TRANSITION_NOT_ALLOWED) {
+        if (code == ErrorCode.ALREADY_EXISTS
+            || code == ErrorCode.TRANSITION_NOT_ALLOWED
+            || code == ErrorCode.BOOKING_CAPACITY_EXCEEDED) {
             return 409;
         }
         if (code == ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE) {
