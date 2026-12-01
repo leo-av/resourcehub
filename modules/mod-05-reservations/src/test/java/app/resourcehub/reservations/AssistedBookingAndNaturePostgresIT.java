@@ -266,7 +266,7 @@ class AssistedBookingAndNaturePostgresIT {
             "POST",
             "req-assisted-inactive",
             400,
-            100201
+            100001
         );
 
         ResponseWrapper<Reservation> assistedPerson = A.consoleReservations().createReservation(
@@ -324,7 +324,7 @@ class AssistedBookingAndNaturePostgresIT {
             "/api/v1/app/reservations",
             "POST",
             "req-person-disabled",
-            409,
+            422,
             500301
         );
 

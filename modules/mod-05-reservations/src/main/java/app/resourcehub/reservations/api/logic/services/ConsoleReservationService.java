@@ -133,6 +133,12 @@ public class ConsoleReservationService {
             || code == ErrorCode.TRANSITION_NOT_ALLOWED) {
             return 409;
         }
+        if (code == ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE
+            || code == ErrorCode.AVAILABILITY_INVALID_INTERVAL
+            || code == ErrorCode.AVAILABILITY_OUTSIDE_HOURS
+            || code == ErrorCode.AVAILABILITY_RESOURCE_BLOCKED) {
+            return 422;
+        }
         return 500;
     }
 
