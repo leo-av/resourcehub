@@ -3,22 +3,57 @@ package app.resourcehub.platform.business;
 import app.resourcehub.platform.business.logic.instance.ErrorCatalogBusiness;
 import app.resourcehub.platform.business.logic.instance.OrgSettingsBusiness;
 import app.resourcehub.platform.business.logic.instance.OrganizationBusiness;
+import app.resourcehub.platform.business.logic.instance.PlatformAuditBusiness;
+import app.resourcehub.platform.business.logic.instance.PlatformAuthBusiness;
+import app.resourcehub.platform.business.logic.instance.ProvisioningBusiness;
+import app.resourcehub.platform.business.structs.InitialTenantAdminSeed;
+import app.resourcehub.platform.business.structs.ProvisioningStepCode;
 import app.resourcehub.platform.repository.R;
+import java.time.Clock;
+import java.util.function.Consumer;
 
 public final class B {
 
     private static OrganizationBusiness organizationBusiness;
     private static ErrorCatalogBusiness errorCatalogBusiness;
     private static OrgSettingsBusiness orgSettingsBusiness;
+    private static PlatformAuditBusiness platformAuditBusiness;
+    private static PlatformAuthBusiness platformAuthBusiness;
+    private static ProvisioningBusiness provisioningBusiness;
 
     private B() {
         throw new UnsupportedOperationException("Static XF business injector");
     }
 
     public static void init() {
-        organizationBusiness = new OrganizationBusiness(R.organization());
+        init(Clock.systemUTC(), null, null);
+    }
+
+    public static void init(
+        Clock clock,
+        Consumer<InitialTenantAdminSeed> initialAdminCreator,
+        Consumer<ProvisioningStepCode> stepFailureHook
+    ) {
+        Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
+        platformAuditBusiness = new PlatformAuditBusiness(R.platformAudit(), effectiveClock);
+        organizationBusiness = new OrganizationBusiness(
+            R.organization(),
+            R.tenantDbAdmin(),
+            platformAuditBusiness,
+            effectiveClock
+        );
         errorCatalogBusiness = new ErrorCatalogBusiness(R.errorCatalog());
-        orgSettingsBusiness = new OrgSettingsBusiness(R.orgSettings());
+        orgSettingsBusiness = new OrgSettingsBusiness(R.orgSettings(), effectiveClock);
+        platformAuthBusiness = new PlatformAuthBusiness(R.platformAdmin(), platformAuditBusiness, effectiveClock);
+        provisioningBusiness = new ProvisioningBusiness(
+            R.organization(),
+            R.provisioningStep(),
+            R.tenantDbAdmin(),
+            platformAuditBusiness,
+            initialAdminCreator,
+            stepFailureHook,
+            effectiveClock
+        );
     }
 
     public static OrganizationBusiness organization() {
@@ -42,9 +77,33 @@ public final class B {
         return orgSettingsBusiness;
     }
 
+    public static PlatformAuditBusiness platformAudit() {
+        if (platformAuditBusiness == null) {
+            throw new IllegalStateException("B.init() has not been called");
+        }
+        return platformAuditBusiness;
+    }
+
+    public static PlatformAuthBusiness platformAuth() {
+        if (platformAuthBusiness == null) {
+            throw new IllegalStateException("B.init() has not been called");
+        }
+        return platformAuthBusiness;
+    }
+
+    public static ProvisioningBusiness provisioning() {
+        if (provisioningBusiness == null) {
+            throw new IllegalStateException("B.init() has not been called");
+        }
+        return provisioningBusiness;
+    }
+
     public static void terminate() {
         organizationBusiness = null;
         errorCatalogBusiness = null;
         orgSettingsBusiness = null;
+        platformAuditBusiness = null;
+        platformAuthBusiness = null;
+        provisioningBusiness = null;
     }
 }
