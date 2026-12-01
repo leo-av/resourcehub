@@ -5,10 +5,13 @@ import app.resourcehub.gateway.business.B;
 import app.resourcehub.gateway.business.structs.GatewaySecurityAudit;
 import app.resourcehub.gateway.repository.R;
 import app.resourcehub.gateway.repository.structs.CachedErrorDefinition;
+import app.resourcehub.gateway.repository.structs.CachedOrganizationHost;
 import app.resourcehub.platform.business.structs.ErrorCatalogEntry;
 import app.resourcehub.shared.business.structs.ActorContext;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -41,6 +44,28 @@ public final class XF {
         Predicate<String> orgActiveByHostChecker,
         Consumer<GatewaySecurityAudit> securityAuditRecorder
     ) {
+        init(
+            catalogSupplier,
+            clock,
+            tokenValidator,
+            personResourceActiveChecker,
+            orgActiveByHostChecker,
+            securityAuditRecorder,
+            null,
+            null
+        );
+    }
+
+    public static void init(
+        Supplier<List<ErrorCatalogEntry>> catalogSupplier,
+        Clock clock,
+        Function<String, ActorContext> tokenValidator,
+        Predicate<UUID> personResourceActiveChecker,
+        Predicate<String> orgActiveByHostChecker,
+        Consumer<GatewaySecurityAudit> securityAuditRecorder,
+        Function<String, Optional<CachedOrganizationHost>> orgLookup,
+        Duration orgCacheTtl
+    ) {
         Supplier<List<CachedErrorDefinition>> mappedSupplier = () -> catalogSupplier.get().stream()
             .filter(ErrorCatalogEntry::active)
             .map(entry -> new CachedErrorDefinition(
@@ -50,7 +75,7 @@ public final class XF {
                 entry.defaultMessage()
             ))
             .toList();
-        R.init(mappedSupplier);
+        R.init(mappedSupplier, orgLookup, orgCacheTtl, clock);
         B.init(clock, tokenValidator, personResourceActiveChecker, orgActiveByHostChecker, securityAuditRecorder);
         A.init(clock);
     }

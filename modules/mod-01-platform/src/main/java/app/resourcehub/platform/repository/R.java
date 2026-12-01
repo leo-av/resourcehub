@@ -1,12 +1,16 @@
 package app.resourcehub.platform.repository;
 
+import app.resourcehub.platform.repository.base.TenantConnectionRouter;
 import app.resourcehub.platform.repository.logic.local.ErrorCatalogRepository;
 import app.resourcehub.platform.repository.logic.local.OrgSettingsRepository;
 import app.resourcehub.platform.repository.logic.local.OrganizationRepository;
 import app.resourcehub.platform.repository.logic.local.PlatformAdminRepository;
 import app.resourcehub.platform.repository.logic.local.PlatformAuditRepository;
 import app.resourcehub.platform.repository.logic.local.ProvisioningStepRepository;
+import app.resourcehub.platform.repository.logic.local.TenantConnectionRepository;
 import app.resourcehub.platform.repository.logic.local.TenantDatabaseAdminRepository;
+import app.resourcehub.platform.repository.structs.TenantRouterPolicy;
+import java.time.Clock;
 import javax.sql.DataSource;
 
 public final class R {
@@ -18,6 +22,7 @@ public final class R {
     private static PlatformAdminRepository platformAdminRepository;
     private static PlatformAuditRepository platformAuditRepository;
     private static TenantDatabaseAdminRepository tenantDatabaseAdminRepository;
+    private static TenantConnectionRepository tenantConnectionRepository;
 
     private R() {
         throw new UnsupportedOperationException("Static XF repository injector");
@@ -31,6 +36,7 @@ public final class R {
         platformAdminRepository = new PlatformAdminRepository();
         platformAuditRepository = new PlatformAuditRepository();
         tenantDatabaseAdminRepository = new TenantDatabaseAdminRepository();
+        tenantConnectionRepository = new TenantConnectionRepository();
     }
 
     public static void init(DataSource dataSource) {
@@ -43,8 +49,16 @@ public final class R {
         String adminUsername,
         String adminPassword
     ) {
+        OrganizationRepository orgRepo = new OrganizationRepository(dataSource);
+        TenantConnectionRouter router = new TenantConnectionRouter(
+            TenantRouterPolicy.defaults(),
+            baseAdminJdbcUrl,
+            adminUsername,
+            adminPassword,
+            Clock.systemUTC()
+        );
         init(
-            new OrganizationRepository(dataSource),
+            orgRepo,
             new ErrorCatalogRepository(dataSource),
             new OrgSettingsRepository(dataSource),
             new ProvisioningStepRepository(dataSource),
@@ -52,7 +66,8 @@ public final class R {
             new PlatformAuditRepository(dataSource),
             new TenantDatabaseAdminRepository(
                 baseAdminJdbcUrl, adminUsername, adminPassword, adminUsername
-            )
+            ),
+            new TenantConnectionRepository(router, orgRepo)
         );
     }
 
@@ -65,6 +80,28 @@ public final class R {
         PlatformAuditRepository customPlatformAuditRepository,
         TenantDatabaseAdminRepository customTenantDatabaseAdminRepository
     ) {
+        init(
+            customOrganizationRepository,
+            customErrorCatalogRepository,
+            customOrgSettingsRepository,
+            customProvisioningStepRepository,
+            customPlatformAdminRepository,
+            customPlatformAuditRepository,
+            customTenantDatabaseAdminRepository,
+            new TenantConnectionRepository()
+        );
+    }
+
+    public static void init(
+        OrganizationRepository customOrganizationRepository,
+        ErrorCatalogRepository customErrorCatalogRepository,
+        OrgSettingsRepository customOrgSettingsRepository,
+        ProvisioningStepRepository customProvisioningStepRepository,
+        PlatformAdminRepository customPlatformAdminRepository,
+        PlatformAuditRepository customPlatformAuditRepository,
+        TenantDatabaseAdminRepository customTenantDatabaseAdminRepository,
+        TenantConnectionRepository customTenantConnectionRepository
+    ) {
         organizationRepository = customOrganizationRepository;
         errorCatalogRepository = customErrorCatalogRepository;
         orgSettingsRepository = customOrgSettingsRepository;
@@ -72,6 +109,7 @@ public final class R {
         platformAdminRepository = customPlatformAdminRepository;
         platformAuditRepository = customPlatformAuditRepository;
         tenantDatabaseAdminRepository = customTenantDatabaseAdminRepository;
+        tenantConnectionRepository = customTenantConnectionRepository;
     }
 
     public static OrganizationRepository organization() {
@@ -123,7 +161,17 @@ public final class R {
         return tenantDatabaseAdminRepository;
     }
 
+    public static TenantConnectionRepository tenantConnection() {
+        if (tenantConnectionRepository == null) {
+            throw new IllegalStateException("R.init() has not been called");
+        }
+        return tenantConnectionRepository;
+    }
+
     public static void terminate() {
+        if (tenantConnectionRepository != null) {
+            tenantConnectionRepository.closeAll();
+        }
         organizationRepository = null;
         errorCatalogRepository = null;
         orgSettingsRepository = null;
@@ -131,5 +179,6 @@ public final class R {
         platformAdminRepository = null;
         platformAuditRepository = null;
         tenantDatabaseAdminRepository = null;
+        tenantConnectionRepository = null;
     }
 }
