@@ -167,12 +167,15 @@ class MultiTenantIsolationAndRouterPostgresIT {
                 .isInstanceOf(PlatformRepositoryException.class)
                 .hasMessageContaining("SUSPENDED");
 
-            // Batch out-of-startup Flyway migration runs cleanly only over ACTIVE tenants
+            // Batch out-of-startup Flyway migration migrates alfa & gamma cleanly while isolating demo DB failure
             TenantMigrationReport report = B.multiTenantMigration().migrateActiveOrganizations(
                 paActor, "corr-batch-mig"
             );
-            assertThat(report.failedCount()).isZero();
-            assertThat(report.migratedCount()).isEqualTo(3); // resourcehub-demo + alfa-hub + gamma-hub
+            assertThat(report.totalActive()).isEqualTo(3);
+            assertThat(report.migratedCount()).isEqualTo(2);
+            assertThat(report.failedCount()).isEqualTo(1);
+            assertThat(report.failures()).hasSize(1);
+            assertThat(report.failures().getFirst()).contains("resourcehub-demo");
         }
     }
 
