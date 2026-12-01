@@ -1,0 +1,28 @@
+{
+  "name": "resourcehub-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ResourceHub Frontend XF Monorepo (EXP-01 WebCliente, EXP-02 BackOffice, shared-ui-contracts)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces",
+    "lint:xf": "npm run lint:xf --workspace=packages/shared-ui-contracts",
+    "test:unit": "npm run test --workspaces --if-present",
+    "build": "npm run build --workspace=packages/shared-ui-contracts && npm run build --workspace=apps/web-cliente && npm run build --workspace=apps/backoffice",
+    "verify:bundle-isolation": "node scripts/verify-bundle-isolation.mjs",
+    "test:e2e": "playwright test",
+    "verify": "npm run lint:xf && npm run typecheck && npm run test:unit && npm run build && npm run verify:bundle-isolation && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

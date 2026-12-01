@@ -1,0 +1,115 @@
+{
+  "app": {
+    "title": "ResourceHub — Portal de Reservas",
+    "subtitle": "Gestión de reservas para organizaciones",
+    "nav": {
+      "catalog": "Catálogo y Disponibilidad",
+      "composer": "Nueva Reserva",
+      "reservations": "Mis Reservas",
+      "logout": "Cerrar sesión"
+    },
+    "auth": {
+      "heading": "Acceso de Usuario Final (WebCliente)",
+      "emailLabel": "Correo electrónico",
+      "passwordLabel": "Contraseña",
+      "submit": "Iniciar sesión",
+      "scopeMismatch": "La sesión recibida no pertenece al ámbito de cliente (AMB-01)."
+    },
+    "catalog": {
+      "heading": "Explorar Recursos Disponibles",
+      "natureFilterLabel": "Filtrar por naturaleza",
+      "allNatures": "Todas las naturalezas",
+      "checkAvailability": "Ver disponibilidad",
+      "fromLabel": "Desde (UTC)",
+      "toLabel": "Hasta (UTC)",
+      "empty": "No hay recursos disponibles en este momento.",
+      "windowsHeading": "Ventanas disponibles"
+    },
+    "composer": {
+      "heading": "Compositor de Reserva Simple o Compuesta",
+      "addLine": "Añadir línea",
+      "removeLine": "Quitar línea",
+      "submit": "Confirmar reserva",
+      "success": "Reserva creada correctamente.",
+      "holderNotice": "Todas las reservas en WebCliente se registran a nombre del usuario autenticado."
+    },
+    "reservations": {
+      "heading": "Mis Reservas",
+      "modify": "Modificar",
+      "cancel": "Cancelar reserva",
+      "history": "Ver histórico",
+      "empty": "Todavía no tienes reservas registradas.",
+      "confirmModify": "Guardar cambios",
+      "historyHeading": "Histórico inmutable de la reserva"
+    }
+  },
+  "backoffice": {
+    "title": "ResourceHub — BackOffice",
+    "nav": {
+      "agenda": "Agenda Profesional",
+      "users": "Usuarios y Personas",
+      "catalog": "Catálogo de Recursos",
+      "schedules": "Horarios, Excepciones y Bloqueos",
+      "assisted": "Reservas Asistidas",
+      "audit": "Auditoría",
+      "logout": "Cerrar sesión"
+    },
+    "workspace": {
+      "heading": "Acceso Profesional (Vista Workspace)",
+      "agendaHeading": "Agenda Propia del Profesional",
+      "cancelSession": "Cancelar sesión en cascada",
+      "cancelModalHeading": "Confirmar cancelación de sesión en cascada",
+      "reasonLabel": "Motivo de cancelación",
+      "restrictedConsoleNotice": "La vista profesional (AMB-02) no tiene acceso a la consola de administración."
+    },
+    "console": {
+      "heading": "Acceso Consola de Gestión (AMB-03)",
+      "usersHeading": "Gestión de Usuarios y Vínculo PERSON",
+      "readOnlyNotice": "Tu rol de gestor (MG) permite únicamente lectura sobre usuarios; las modificaciones están reservadas a Administradores (AD).",
+      "catalogHeading": "Tipos y Catálogo de Recursos (5 Naturalezas)",
+      "schedulesHeading": "Horarios Semanales, Excepciones y Bloqueos Base",
+      "assistedHeading": "Reservas Asistidas y Listado Hidratado",
+      "auditHeading": "Explorador de Auditoría Inmutable (0 PII)"
+    }
+  },
+  "common": {
+    "actions": {
+      "save": "Guardar",
+      "cancel": "Cancelar",
+      "refresh": "Actualizar",
+      "close": "Cerrar",
+      "confirm": "Confirmar"
+    },
+    "natures": {
+      "SPACE": "Espacio",
+      "EQUIPMENT": "Equipamiento",
+      "PERSON": "Persona",
+      "GENERIC_OBJECT": "Objeto genérico",
+      "CUSTOM": "Personalizado"
+    },
+    "errors": {
+      "100001": "Error de validación en los datos enviados.",
+      "100002": "Formato de petición no válido.",
+      "200001": "Autenticación requerida o sesión expirada.",
+      "200002": "Credenciales no válidas.",
+      "200003": "El ámbito operacional actual no tiene acceso a este recurso.",
+      "200004": "No tienes permisos para realizar esta operación.",
+      "200005": "La organización no se encuentra operativa.",
+      "200006": "Firma criptográfica o marca temporal no válida.",
+      "300001": "Recurso no encontrado.",
+      "400001": "El elemento ya existe.",
+      "400002": "El estado actual no permite realizar esta acción.",
+      "400401": "El bloqueo manual colisiona con reservas activas existentes.",
+      "400501": "La franja seleccionada ya está ocupada.",
+      "400502": "No quedan suficientes plazas disponibles para esa franja.",
+      "500301": "El recurso no está habilitado para reservas.",
+      "500302": "Se ha superado la profundidad máxima de jerarquía de recursos.",
+      "500303": "La relación jerárquica solicitada genera un ciclo inválido.",
+      "500401": "El intervalo temporal no es válido.",
+      "500402": "La franja solicitada está fuera del horario de disponibilidad.",
+      "500403": "El recurso se encuentra bloqueado en la franja seleccionada.",
+      "900001": "Error interno del servidor.",
+      "900002": "Servicio temporalmente no disponible."
+    }
+  }
+}

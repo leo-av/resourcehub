@@ -31,9 +31,9 @@ echo "  [PASS] '.env' no está rastreado en Git (protegido por .gitignore)."
 # 2. Escaneo de patrones de secretos conocidos en todos los archivos del repositorio (excepto .env y .git)
 SECRET_PATTERNS='(napi_[a-z0-9]{30,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----|AKIA[0-9A-Z]{16})'
 
-if rg -n -E "${SECRET_PATTERNS}" . --glob '!.env' --glob '!.env.*' --glob '!.git/**' --glob '!target/**' >/dev/null 2>&1; then
+if rg -n -E "${SECRET_PATTERNS}" . --glob '!.env' --glob '!.env.*' --glob '!.git/**' --glob '!target/**' --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/playwright-report/**' --glob '!**/test-results/**' >/dev/null 2>&1; then
     echo "[FAIL] Se detectaron patrones de credenciales o claves privadas en archivos del repositorio:" >&2
-    rg -n -E "${SECRET_PATTERNS}" . --glob '!.env' --glob '!.env.*' --glob '!.git/**' --glob '!target/**' >&2
+    rg -n -E "${SECRET_PATTERNS}" . --glob '!.env' --glob '!.env.*' --glob '!.git/**' --glob '!target/**' --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/playwright-report/**' --glob '!**/test-results/**' >&2
     exit 1
 fi
 echo "  [PASS] 0 tokens o claves privadas detectados por patrón en archivos del repositorio."
@@ -45,7 +45,7 @@ if [[ -f "${PROJECT_ROOT}/.env" ]]; then
     for secret_var in PG_ADMIN_PASSWORD PG_APP_PASSWORD NEON_API_KEY; do
         secret_val="${!secret_var:-}"
         if [[ -n "${secret_val}" && "${secret_val}" != CHANGE_ME* ]]; then
-            if rg -F "${secret_val}" . --glob '!.env' --glob '!.env.*' --glob '!.git/**' --glob '!target/**' >/dev/null 2>&1; then
+            if rg -F "${secret_val}" . --glob '!.env' --glob '!.env.*' --glob '!.git/**' --glob '!target/**' --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/playwright-report/**' --glob '!**/test-results/**' >/dev/null 2>&1; then
                 echo "[FAIL] El valor real de '${secret_var}' aparece en un archivo versionable del repositorio." >&2
                 exit 1
             fi
