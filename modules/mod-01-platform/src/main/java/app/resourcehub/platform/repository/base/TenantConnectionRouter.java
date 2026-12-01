@@ -223,6 +223,7 @@ public class TenantConnectionRouter implements AutoCloseable {
         config.setMaximumPoolSize(maxPoolSize);
         config.setIdleTimeout(Math.max(1000L, policy.idleTtl().toMillis()));
         config.setConnectionTimeout(policy.connectionTimeout().toMillis());
+        config.setInitializationFailTimeout(-1L);
         return new HikariManagedPool(new HikariDataSource(config), maxPoolSize);
     }
 
