@@ -3,10 +3,14 @@ package app.resourcehub.reservations.api.logic.services;
 import app.resourcehub.access.business.logic.instance.AuthorizationBusiness;
 import app.resourcehub.access.business.structs.AccessBusinessException;
 import app.resourcehub.reservations.business.B;
+import app.resourcehub.reservations.business.structs.BackOfficeReservation;
+import app.resourcehub.reservations.business.structs.BackOfficeReservationPage;
+import app.resourcehub.reservations.business.structs.CreateReservationCommand;
 import app.resourcehub.reservations.business.structs.ModifyReservationCommand;
 import app.resourcehub.reservations.business.structs.Reservation;
 import app.resourcehub.reservations.business.structs.ReservationsBusinessException;
 import app.resourcehub.shared.api.structs.InternalProblem;
+import app.resourcehub.shared.api.structs.PageResponse;
 import app.resourcehub.shared.api.structs.ResponseWrapper;
 import app.resourcehub.shared.business.structs.ActorContext;
 import app.resourcehub.shared.business.structs.ErrorCode;
@@ -20,6 +24,39 @@ import java.util.UUID;
 public class ConsoleReservationService {
 
     private static final AuthorizationBusiness DEFAULT_AUTHZ = new AuthorizationBusiness();
+
+    public ResponseWrapper<Reservation> createReservation(
+        ActorContext actor,
+        CreateReservationCommand command,
+        OrganizationContext orgContext,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        String correlationId = effectiveRequestId(requestId);
+        Reservation created = B.reservations().createAssistedReservation(actor, command, orgContext, correlationId);
+        return ResponseWrapper.ok("OK", created, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<PageResponse<BackOfficeReservation>> listReservations(
+        ActorContext actor,
+        UUID holderUserId,
+        int page,
+        int size,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        BackOfficeReservationPage result = B.reservations().listConsoleReservations(actor, holderUserId, page, size);
+        PageResponse<BackOfficeReservation> payload = new PageResponse<>(
+            result.items(),
+            result.page(),
+            result.size(),
+            result.totalItems(),
+            result.totalPages()
+        );
+        return ResponseWrapper.ok("OK", payload, effectiveRequestId(requestId), effectiveClock(clock).instant());
+    }
 
     public ResponseWrapper<Reservation> modifyReservation(
         ActorContext actor,
@@ -95,6 +132,12 @@ public class ConsoleReservationService {
             || code == ErrorCode.ALREADY_EXISTS
             || code == ErrorCode.TRANSITION_NOT_ALLOWED) {
             return 409;
+        }
+        if (code == ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE
+            || code == ErrorCode.AVAILABILITY_INVALID_INTERVAL
+            || code == ErrorCode.AVAILABILITY_OUTSIDE_HOURS
+            || code == ErrorCode.AVAILABILITY_RESOURCE_BLOCKED) {
+            return 422;
         }
         return 500;
     }

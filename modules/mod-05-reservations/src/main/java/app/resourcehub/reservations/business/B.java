@@ -2,11 +2,16 @@ package app.resourcehub.reservations.business;
 
 import app.resourcehub.reservations.business.logic.instance.EffectiveAvailabilityBusiness;
 import app.resourcehub.reservations.business.logic.instance.ReservationBusiness;
+import app.resourcehub.reservations.business.structs.ReservationActorSummary;
 import app.resourcehub.reservations.repository.R;
 import app.resourcehub.resources.business.structs.CatalogResource;
+import app.resourcehub.shared.business.structs.ResourceNature;
 import java.time.Clock;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 public final class B {
 
@@ -22,6 +27,15 @@ public final class B {
     }
 
     public static void init(Clock clock) {
+        init(clock, null, null, null);
+    }
+
+    public static void init(
+        Clock clock,
+        Function<UUID, ResourceNature> resourceNatureLookup,
+        Predicate<UUID> holderActiveChecker,
+        Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver
+    ) {
         Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
         Function<UUID, CatalogResource> catalogLookup =
             resourceId -> app.resourcehub.resources.business.B.resources().getResourceDescriptor(resourceId);
@@ -46,7 +60,10 @@ public final class B {
             catalogLookup,
             effectiveClock,
             historySupplier,
-            auditSupplier
+            auditSupplier,
+            resourceNatureLookup,
+            holderActiveChecker,
+            actorSummaryResolver
         );
     }
 
