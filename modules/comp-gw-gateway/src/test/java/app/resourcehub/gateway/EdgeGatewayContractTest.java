@@ -222,6 +222,75 @@ class EdgeGatewayContractTest {
         assertThat(fallback503.body().code()).isEqualTo(900002);
     }
 
+    @Test
+    @DisplayName("TT-030 [PRU-04]: Propaga lineErrors (field=lines[i]) en COMP-GW preservando codigo FFMMCC")
+    void shouldTranslateLineErrorsWithLinesIndexField() {
+        GatewayRequest request = new GatewayRequest(
+            "org-alfa.resourcehub.app",
+            "/api/v1/app/reservations",
+            "POST",
+            Map.of("X-Request-Id", "req-comp-line-err"),
+            null
+        );
+        InternalProblem compositeProblem = new InternalProblem(
+            URI.create("https://internal.resourcehub/problems/booking-conflict"),
+            "BOOKING_CONFLICT",
+            409,
+            "Line conflict details internal stacktrace",
+            "/api/v1/app/reservations",
+            ErrorCode.BOOKING_CONFLICT,
+            "req-comp-line-err",
+            null,
+            List.of(),
+            List.of(new ErrorDetail("lines[2]", "La linea solicita un horario ya reservado")),
+            List.of()
+        );
+
+        GatewayResponse<Void> response =
+            app.resourcehub.gateway.api.A.edgeGateway().handleInternalProblem(request, compositeProblem);
+
+        assertThat(response.httpStatus()).isEqualTo(409);
+        assertThat(response.body().code()).isEqualTo(400501);
+        assertThat(response.body().errors())
+            .containsExactly(new ErrorDetail("lines[2]", "La linea solicita un horario ya reservado"));
+
+        // Cobertura defensiva directa de ErrorTranslationBusiness (incluyendo null/blank line messages)
+        var translator = new app.resourcehub.gateway.business.logic.instance.ErrorTranslationBusiness(
+            app.resourcehub.gateway.repository.R.errorCatalogCache(),
+            FIXED_CLOCK
+        );
+        var blankLineTranslated = translator.translate(
+            ErrorCode.BOOKING_CONFLICT,
+            List.of(),
+            List.of(
+                new app.resourcehub.gateway.business.structs.TranslatedErrorDetail("lines[0]", " "),
+                new app.resourcehub.gateway.business.structs.TranslatedErrorDetail("lines[1]", null)
+            )
+        );
+        assertThat(blankLineTranslated.errors()).containsExactly(
+            new app.resourcehub.gateway.business.structs.TranslatedErrorDetail(
+                "lines[0]", "La franja seleccionada ya está ocupada"
+            ),
+            new app.resourcehub.gateway.business.structs.TranslatedErrorDetail(
+                "lines[1]", "La franja seleccionada ya está ocupada"
+            )
+        );
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            new app.resourcehub.gateway.business.logic.instance.ErrorTranslationBusiness(null, FIXED_CLOCK)
+        ).isInstanceOf(IllegalArgumentException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            new app.resourcehub.gateway.business.logic.instance.ErrorTranslationBusiness(
+                app.resourcehub.gateway.repository.R.errorCatalogCache(), null
+            )
+        ).isInstanceOf(IllegalArgumentException.class);
+        assertThat(translator.translate(null, null, null).numericCode()).isEqualTo(900001);
+        assertThat(translator.translate(ErrorCode.OK, List.of(), List.of()).numericCode()).isEqualTo(900001);
+        assertThat(translator.translate(ErrorCode.VALIDATION_FAILED, null, null).errors())
+            .containsExactly(new app.resourcehub.gateway.business.structs.TranslatedErrorDetail(
+                null, "Error de validación en los datos enviados"
+            ));
+    }
+
     private static ErrorCatalogEntry entry(
         ErrorCode code,
         int numericValue,

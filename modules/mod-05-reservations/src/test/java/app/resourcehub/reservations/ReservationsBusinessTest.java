@@ -1204,6 +1204,365 @@ class ReservationsBusinessTest {
             .isEqualTo(ErrorCode.NO_PERMISSION);
     }
 
+    @Test
+    @DisplayName("TT-029 [PRU-01 / PRU-05] — Cancelacion en cascada por profesional y rechazo en recurso ajeno")
+    void shouldCancelProfessionalSessionAtomicallyAndRejectOtherProfessionals() {
+        UUID personP1 = UUID.fromString("01936a00-0000-7000-8000-000000000701");
+        UUID personP2 = UUID.fromString("01936a00-0000-7000-8000-000000000702");
+        UUID spaceS1 = UUID.fromString("01936a00-0000-7000-8000-000000000703");
+        catalog.put(personP1, sampleResource(personP1, ResourceStatus.AVAILABLE));
+        catalog.put(personP2, sampleResource(personP2, ResourceStatus.AVAILABLE));
+        catalog.put(spaceS1, sampleResource(spaceS1, ResourceStatus.AVAILABLE));
+        List<WeeklyScheduleEntry> monday = List.of(
+            new WeeklyScheduleEntry(1, LocalTime.of(8, 0), LocalTime.of(20, 0), null, null)
+        );
+        scheduleBusiness.replaceWeeklySchedules(personP1, monday);
+        scheduleBusiness.replaceWeeklySchedules(personP2, monday);
+        scheduleBusiness.replaceWeeklySchedules(spaceS1, monday);
+
+        Instant s1 = Instant.parse("2026-11-30T18:00:00Z");
+        Instant m1 = Instant.parse("2026-11-30T18:30:00Z");
+        Instant e1 = Instant.parse("2026-11-30T19:00:00Z");
+        List<app.resourcehub.reservations.business.structs.SessionCancelledNotification> emitted = new ArrayList<>();
+        InMemoryHistoryRepository histRepo = new InMemoryHistoryRepository();
+        InMemoryAuditRepository audRepo = new InMemoryAuditRepository();
+        ReservationBusiness trackedBusiness = new ReservationBusiness(
+            reservationRepository,
+            () -> scheduleBusiness,
+            () -> rulesBusiness,
+            catalogLookup,
+            FIXED_CLOCK,
+            () -> new ReservationHistoryBusiness(histRepo, FIXED_CLOCK),
+            () -> new AuditLogBusiness(audRepo, FIXED_CLOCK),
+            null,
+            null,
+            null,
+            emitted::add
+        );
+
+        // Reserva compuesta P1 + SPACE S1 para CLIENT_USER_1 [18:00,18:30) y cita P1 para CLIENT_USER_2 [18:30,19:00)
+        Reservation r1 = trackedBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(
+                List.of(
+                    new app.resourcehub.reservations.business.structs.ReservationLineRequest(personP1, s1, m1, 1),
+                    new app.resourcehub.reservations.business.structs.ReservationLineRequest(spaceS1, s1, e1, 1)
+                ),
+                CLIENT_USER_1.userId()
+            ),
+            MADRID_ORG,
+            "c-ses-1"
+        );
+        Reservation r2 = trackedBusiness.createReservation(
+            CLIENT_USER_2, new CreateReservationCommand(personP1, m1, e1, 1, null), MADRID_ORG, "c-ses-2"
+        );
+        assertThat(r1.status()).isEqualTo(ReservationStatus.CONFIRMED);
+        assertThat(r2.status()).isEqualTo(ReservationStatus.CONFIRMED);
+
+        ActorContext pro1 = new ActorContext(
+            UUID.fromString("01936c00-0071-7000-8000-000000000071"),
+            ORG_ID, ActorType.USER, "EM", OperationalScope.AMB_02_PROFESSIONAL, personP1, Set.of()
+        );
+        ActorContext pro2 = new ActorContext(
+            UUID.fromString("01936c00-0072-7000-8000-000000000072"),
+            ORG_ID, ActorType.USER, "EM", OperationalScope.AMB_02_PROFESSIONAL, personP2, Set.of()
+        );
+
+        // AC-021: pro2 no puede cancelar sesion de personP1 -> NO_PERMISSION + auditoria REJECTED
+        assertThatThrownBy(() -> trackedBusiness.cancelProfessionalSession(
+            pro2,
+            new app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand(
+                personP1, s1, e1, "No autorizado"
+            ),
+            "corr-pro2-denied"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.NO_PERMISSION);
+
+        // Validaciones de comando nulo / fechas nulas / intervalo invertido
+        assertThatThrownBy(() -> trackedBusiness.cancelProfessionalSession(
+            pro1,
+            new app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand(
+                personP1, e1, s1, null
+            ),
+            null
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThatThrownBy(() -> trackedBusiness.cancelProfessionalSession(pro1, null, "c-null"))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        // Cascada atomica AC-022: ambas reservas (incluida S1 compuesta) canceladas y 2 notificaciones emitidas
+        var result = trackedBusiness.cancelProfessionalSession(
+            pro1,
+            new app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand(
+                personP1, s1, e1, "Baja medica profesional"
+            ),
+            "corr-pro-cancel"
+        );
+        assertThat(result.cancelledReservationsCount()).isEqualTo(2);
+        assertThat(result.cancelledReservationIds()).containsExactlyInAnyOrder(r1.id(), r2.id());
+        assertThat(result.affectedHolderUserIds()).containsExactlyInAnyOrder(
+            CLIENT_USER_1.userId(), CLIENT_USER_2.userId()
+        );
+        assertThat(result.notificationsEmitted()).isEqualTo(2);
+        assertThat(emitted).hasSize(2);
+        assertThat(reservationRepository.findById(r1.id()).orElseThrow().lines())
+            .allMatch(l -> "RELEASED".equals(l.status()));
+
+        // Cancelacion idempotente de sesion vacia (sin apuntados)
+        var emptyResult = trackedBusiness.cancelProfessionalSession(
+            pro1,
+            new app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand(
+                personP1, s1, e1, null
+            ),
+            "corr-pro-cancel-empty"
+        );
+        assertThat(emptyResult.cancelledReservationsCount()).isZero();
+        assertThat(emptyResult.notificationsEmitted()).isZero();
+
+        // Recurso PERSON deshabilitado rechazado con SCOPE_VIOLATION
+        catalog.put(personP1, sampleResource(personP1, ResourceStatus.DISABLED));
+        assertThatThrownBy(() -> trackedBusiness.cancelProfessionalSession(
+            pro1,
+            new app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand(
+                personP1, s1, e1, null
+            ),
+            "corr-pro-disabled"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.SCOPE_VIOLATION);
+    }
+
+    @Test
+    @DisplayName("TT-030 [PRU-01 / PRU-05] — Reserva compuesta Todo o Nada 1..n lineas y error lines[i]")
+    void shouldCreateAndModifyAtomicCompositeReservationsAndReportLineErrors() {
+        UUID spaceId = UUID.fromString("01936a00-0000-7000-8000-000000000801");
+        UUID equipId = UUID.fromString("01936a00-0000-7000-8000-000000000802");
+        UUID personId = UUID.fromString("01936a00-0000-7000-8000-000000000803");
+        catalog.put(spaceId, sampleResource(spaceId, ResourceStatus.AVAILABLE));
+        catalog.put(equipId, sampleResource(equipId, ResourceStatus.AVAILABLE));
+        catalog.put(personId, sampleResource(personId, ResourceStatus.AVAILABLE));
+        List<WeeklyScheduleEntry> monday = List.of(
+            new WeeklyScheduleEntry(1, LocalTime.of(8, 0), LocalTime.of(20, 0), null, null)
+        );
+        scheduleBusiness.replaceWeeklySchedules(spaceId, monday);
+        scheduleBusiness.replaceWeeklySchedules(equipId, monday);
+        scheduleBusiness.replaceWeeklySchedules(personId, monday);
+
+        Instant s1 = Instant.parse("2026-11-30T09:00:00Z");
+        Instant e1 = Instant.parse("2026-11-30T10:00:00Z");
+        Instant s2 = Instant.parse("2026-11-30T11:00:00Z");
+        Instant e2 = Instant.parse("2026-11-30T12:00:00Z");
+        var lineSpace = new app.resourcehub.reservations.business.structs.ReservationLineRequest(spaceId, s1, e1, 1);
+        var lineEquip = new app.resourcehub.reservations.business.structs.ReservationLineRequest(equipId, s1, e1, 1);
+        var linePerson = new app.resourcehub.reservations.business.structs.ReservationLineRequest(personId, s1, e1, 1);
+
+        Reservation composite = reservationBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(List.of(lineSpace, lineEquip, linePerson), CLIENT_USER_2.userId()),
+            MADRID_ORG,
+            "corr-comp-1"
+        );
+        assertThat(composite.lines()).hasSize(3);
+        assertThat(composite.lines().get(0).lineNumber()).isEqualTo((short) 1);
+        assertThat(composite.lines().get(2).lineNumber()).isEqualTo((short) 3);
+
+        // Fallos multiples por linea: lines[0] nula, lines[1] units=2, lines[2] autocolision con lines[3] y ocupada
+        Instant s3 = Instant.parse("2026-11-30T14:00:00Z");
+        Instant e3 = Instant.parse("2026-11-30T15:00:00Z");
+        ReservationsBusinessException multiLineEx = org.assertj.core.api.Assertions.catchThrowableOfType(
+            ReservationsBusinessException.class,
+            () -> reservationBusiness.createAssistedReservation(
+                CONSOLE_MANAGER,
+                new CreateReservationCommand(
+                    List.of(
+                        new app.resourcehub.reservations.business.structs.ReservationLineRequest(null, s3, e3, 1),
+                        new app.resourcehub.reservations.business.structs.ReservationLineRequest(equipId, s3, e3, 2),
+                        new app.resourcehub.reservations.business.structs.ReservationLineRequest(spaceId, s3, e3, null),
+                        new app.resourcehub.reservations.business.structs.ReservationLineRequest(spaceId, s3, e3, 1),
+                        new app.resourcehub.reservations.business.structs.ReservationLineRequest(personId, s1, e1, 1)
+                    ),
+                    CLIENT_USER_2.userId()
+                ),
+                MADRID_ORG,
+                "corr-comp-multi-fail"
+            )
+        );
+        assertThat(multiLineEx).isNotNull();
+        assertThat(multiLineEx.getLineErrors()).extracting(err -> err.lineIndex()).containsExactly(0, 1, 3, 4);
+        assertThat(reservationRepository.findAllAggregatesByOptionalHolderId(null, 50, 0)).hasSize(1);
+
+        // Modificacion compuesta 3 -> 2 -> 3 lineas + reporte de conflicto 23P01 forzado por repo
+        Reservation modified = reservationBusiness.modifyReservation(
+            CLIENT_USER_2,
+            composite.id(),
+            new ModifyReservationCommand(List.of(
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(spaceId, s2, e2, 1),
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(equipId, s2, e2, 1)
+            )),
+            MADRID_ORG,
+            "corr-comp-mod"
+        );
+        assertThat(modified.lines()).hasSize(2);
+
+        // Intervalos adyacentes en el mismo recurso permitidos y error de conflicto concurrente en insert/modify
+        Reservation disjointSameResource = reservationBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(
+                List.of(
+                    new app.resourcehub.reservations.business.structs.ReservationLineRequest(
+                        spaceId, e3.plusSeconds(3600), e3.plusSeconds(7200), 1
+                    ),
+                    new app.resourcehub.reservations.business.structs.ReservationLineRequest(
+                        spaceId, e3, e3.plusSeconds(3600), 1
+                    )
+                ),
+                null
+            ),
+            MADRID_ORG,
+            "corr-comp-disjoint"
+        );
+        assertThat(disjointSameResource.lines()).hasSize(2);
+
+        // Cobertura de guardas nulas/vacias y conflictos 23P01 forzados en create y modify
+        assertThatThrownBy(() -> reservationBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(List.of(), null),
+            MADRID_ORG,
+            "corr-empty-create"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> reservationBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
+            new CreateReservationCommand(List.of(), CLIENT_USER_2.userId()),
+            MADRID_ORG,
+            "corr-empty-assisted"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> reservationBusiness.modifyReservation(
+            null,
+            composite.id(),
+            new ModifyReservationCommand(List.of(
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(spaceId, s2, e2, 1)
+            )),
+            MADRID_ORG,
+            null
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.UNAUTHENTICATED);
+
+        assertThatThrownBy(() -> reservationBusiness.modifyReservation(
+            CLIENT_USER_2,
+            composite.id(),
+            new ModifyReservationCommand(List.of()),
+            MADRID_ORG,
+            "corr-empty-modify"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        Instant s4 = Instant.parse("2026-11-30T17:00:00Z");
+        Instant e4 = Instant.parse("2026-11-30T18:00:00Z");
+        reservationRepository.forcedSqlStateOnCanonicalInsert = "23P01";
+        try {
+            assertThatThrownBy(() -> reservationBusiness.createReservation(
+                CLIENT_USER_1,
+                new CreateReservationCommand(
+                    List.of(new app.resourcehub.reservations.business.structs.ReservationLineRequest(
+                        equipId, s4, e4, 1
+                    )),
+                    null
+                ),
+                MADRID_ORG,
+                "corr-23p01-create"
+            )).isInstanceOf(ReservationsBusinessException.class)
+                .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.BOOKING_CONFLICT);
+
+            assertThatThrownBy(() -> reservationBusiness.modifyReservation(
+                CLIENT_USER_2,
+                composite.id(),
+                new ModifyReservationCommand(List.of(
+                    new app.resourcehub.reservations.business.structs.ReservationLineRequest(equipId, s4, e4, 1)
+                )),
+                MADRID_ORG,
+                "corr-23p01-modify"
+            )).isInstanceOf(ReservationsBusinessException.class)
+                .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.BOOKING_CONFLICT);
+        } finally {
+            reservationRepository.forcedSqlStateOnCanonicalInsert = null;
+        }
+
+        // Guardas de entrada en cancelProfessionalSession + cancelReservation con rol no autorizado
+        ActorContext proUser = new ActorContext(
+            UUID.fromString("01936c00-0005-7000-8000-000000000005"),
+            ORG_ID,
+            ActorType.USER,
+            "PF",
+            OperationalScope.AMB_02_PROFESSIONAL,
+            personId,
+            Set.of()
+        );
+        assertThatThrownBy(() -> reservationBusiness.cancelProfessionalSession(
+            null,
+            new app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand(personId, s3, e3, null),
+            null
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.UNAUTHENTICATED);
+
+        assertThatThrownBy(() -> reservationBusiness.cancelProfessionalSession(proUser, null, "corr-null-cmd"))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> reservationBusiness.cancelProfessionalSession(
+            proUser,
+            new app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand(
+                personId, null, e3, null
+            ),
+            "corr-null-start"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> reservationBusiness.cancelProfessionalSession(
+            proUser,
+            new app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand(
+                personId, s3, null, null
+            ),
+            "corr-null-end"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        ActorContext wrongMgmtRole = new ActorContext(
+            CONSOLE_MANAGER.userId(),
+            ORG_ID,
+            ActorType.USER,
+            "US",
+            OperationalScope.AMB_03_MANAGEMENT,
+            null,
+            Set.of()
+        );
+        assertThatThrownBy(() -> reservationBusiness.cancelReservation(
+            wrongMgmtRole, composite.id(), "corr-bad-mgmt-cancel"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.SCOPE_VIOLATION);
+    }
+
     private static CatalogResource sampleResource(UUID id, ResourceStatus status) {
         return new CatalogResource(
             id,
@@ -1409,10 +1768,10 @@ class ReservationsBusinessTest {
             UUID reservationId,
             int expectedVersion,
             Instant updatedAt,
-            StoredReservationLine replacementLine
+            List<StoredReservationLine> replacementLines
         ) {
             if (forcedSqlStateOnCanonicalInsert != null) {
-                throw new ReservationsRepositoryException("Forced failure", null, forcedSqlStateOnCanonicalInsert);
+                throw new ReservationsRepositoryException("Forced failure", null, forcedSqlStateOnCanonicalInsert, 0);
             }
             if (forceVersionMismatchOnNextUpdate) {
                 forceVersionMismatchOnNextUpdate = false;
@@ -1430,17 +1789,57 @@ class ReservationsBusinessTest {
                 h.attendanceMarkedByUserId(), h.attendanceMarkedAt(), h.cancellationSource(),
                 h.causedByBlockId(), h.version() + 1, h.createdAt(), updatedAt
             );
-            StoredReservationLine oldLine = current.lines().getFirst();
-            StoredReservationLine updatedLine = new StoredReservationLine(
-                oldLine.id(), reservationId, oldLine.lineNumber(),
-                replacementLine.resourceId(), replacementLine.resourceRootId(),
-                replacementLine.startAt(), replacementLine.endAt(),
-                replacementLine.requestedUnits(), replacementLine.exclusive(),
-                oldLine.status(), replacementLine.lineAmountMinor(), replacementLine.currencyCode()
+            StoredReservationAggregate next = new StoredReservationAggregate(
+                updatedHeader,
+                List.copyOf(replacementLines)
             );
-            StoredReservationAggregate next = new StoredReservationAggregate(updatedHeader, List.of(updatedLine));
             store.put(reservationId, next);
             return Optional.of(next);
+        }
+
+        @Override
+        public List<app.resourcehub.reservations.repository.structs.StoredCancelledTransition>
+                cancelReservationsByPersonSessionWithCanonicalLock(
+            UUID personResourceId,
+            Instant sessionStartAt,
+            Instant sessionEndAt,
+            String cancellationSource,
+            Instant updatedAt
+        ) {
+            List<app.resourcehub.reservations.repository.structs.StoredCancelledTransition> out = new ArrayList<>();
+            for (StoredReservationAggregate current : List.copyOf(store.values())) {
+                StoredReservation h = current.reservation();
+                if (!"PENDING".equals(h.status()) && !"CONFIRMED".equals(h.status())) {
+                    continue;
+                }
+                boolean matches = current.lines().stream().anyMatch(line -> "ACTIVE".equals(line.status())
+                    && line.resourceId().equals(personResourceId)
+                    && line.startAt().isBefore(sessionEndAt)
+                    && sessionStartAt.isBefore(line.endAt()));
+                if (!matches) {
+                    continue;
+                }
+                StoredReservation updatedHeader = new StoredReservation(
+                    h.id(), h.requesterId(), h.holderId(), h.originScope(), "CANCELLED",
+                    null, null, h.seriesId(), h.seriesOccurrenceIndex(),
+                    h.totalAmountMinor(), h.currencyCode(), h.paymentStatus(), h.attendanceStatus(),
+                    h.attendanceMarkedByUserId(), h.attendanceMarkedAt(), cancellationSource,
+                    null, h.version() + 1, h.createdAt(), updatedAt
+                );
+                List<StoredReservationLine> releasedLines = current.lines().stream()
+                    .map(line -> new StoredReservationLine(
+                        line.id(), line.reservationId(), line.lineNumber(),
+                        line.resourceId(), line.resourceRootId(), line.startAt(), line.endAt(),
+                        line.requestedUnits(), line.exclusive(),
+                        "ACTIVE".equals(line.status()) ? "RELEASED" : line.status(),
+                        line.lineAmountMinor(), line.currencyCode()
+                    ))
+                    .toList();
+                StoredReservationAggregate after = new StoredReservationAggregate(updatedHeader, releasedLines);
+                store.put(h.id(), after);
+                out.add(new app.resourcehub.reservations.repository.structs.StoredCancelledTransition(current, after));
+            }
+            return List.copyOf(out);
         }
 
         @Override

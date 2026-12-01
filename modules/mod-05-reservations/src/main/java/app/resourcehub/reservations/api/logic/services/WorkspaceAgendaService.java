@@ -1,7 +1,9 @@
 package app.resourcehub.reservations.api.logic.services;
 
 import app.resourcehub.reservations.business.B;
+import app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand;
 import app.resourcehub.reservations.business.structs.ProfessionalAgenda;
+import app.resourcehub.reservations.business.structs.ProfessionalSessionCancelResult;
 import app.resourcehub.shared.api.structs.InternalProblem;
 import app.resourcehub.shared.api.structs.ResponseWrapper;
 import app.resourcehub.shared.business.structs.ActorContext;
@@ -25,6 +27,18 @@ public class WorkspaceAgendaService {
         String correlationId = effectiveRequestId(requestId);
         ProfessionalAgenda agenda = B.reservations().getOwnProfessionalAgenda(actor, from, to);
         return ResponseWrapper.ok("OK", agenda, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<ProfessionalSessionCancelResult> cancelSession(
+        ActorContext actor,
+        CancelProfessionalSessionCommand command,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        ProfessionalSessionCancelResult result = B.reservations()
+            .cancelProfessionalSession(actor, command, correlationId);
+        return ResponseWrapper.ok("OK", result, correlationId, effectiveClock(clock).instant());
     }
 
     public InternalProblem toInternalProblem(SharedDomainException ex, String instancePath, String requestId) {
@@ -62,6 +76,12 @@ public class WorkspaceAgendaService {
             || code == ErrorCode.ALREADY_EXISTS
             || code == ErrorCode.TRANSITION_NOT_ALLOWED) {
             return 409;
+        }
+        if (code == ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE
+            || code == ErrorCode.AVAILABILITY_INVALID_INTERVAL
+            || code == ErrorCode.AVAILABILITY_OUTSIDE_HOURS
+            || code == ErrorCode.AVAILABILITY_RESOURCE_BLOCKED) {
+            return 422;
         }
         return 500;
     }

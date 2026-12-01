@@ -6,16 +6,22 @@ import app.resourcehub.availability.business.logic.instance.AvailabilityRulesBus
 import app.resourcehub.availability.business.logic.instance.ScheduleBusiness;
 import app.resourcehub.reservations.business.structs.BackOfficeReservation;
 import app.resourcehub.reservations.business.structs.BackOfficeReservationPage;
+import app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand;
 import app.resourcehub.reservations.business.structs.CreateReservationCommand;
 import app.resourcehub.reservations.business.structs.ModifyReservationCommand;
+import app.resourcehub.reservations.business.structs.ProfessionalSessionCancelResult;
 import app.resourcehub.reservations.business.structs.Reservation;
 import app.resourcehub.reservations.business.structs.ReservationActorSummary;
+import app.resourcehub.reservations.business.structs.ReservationLineError;
 import app.resourcehub.reservations.business.structs.ReservationLineItem;
+import app.resourcehub.reservations.business.structs.ReservationLineRequest;
 import app.resourcehub.reservations.business.structs.ReservationPage;
 import app.resourcehub.reservations.business.structs.ReservationStatus;
 import app.resourcehub.reservations.business.structs.ReservationsBusinessException;
+import app.resourcehub.reservations.business.structs.SessionCancelledNotification;
 import app.resourcehub.reservations.repository.logic.local.ReservationRepository;
 import app.resourcehub.reservations.repository.structs.ReservationsRepositoryException;
+import app.resourcehub.reservations.repository.structs.StoredCancelledTransition;
 import app.resourcehub.reservations.repository.structs.StoredReservation;
 import app.resourcehub.reservations.repository.structs.StoredReservationAggregate;
 import app.resourcehub.reservations.repository.structs.StoredReservationLine;
@@ -27,6 +33,7 @@ import app.resourcehub.shared.business.structs.ErrorCode;
 import app.resourcehub.shared.business.structs.OperationalScope;
 import app.resourcehub.shared.business.structs.OrganizationContext;
 import app.resourcehub.shared.business.structs.ResourceNature;
+import app.resourcehub.shared.business.structs.SharedDomainException;
 import app.resourcehub.shared.business.structs.TimeInterval;
 import app.resourcehub.shared.business.utils.UuidV7Utils;
 import app.resourcehub.traceability.business.logic.instance.AuditLogBusiness;
@@ -37,12 +44,15 @@ import app.resourcehub.traceability.business.structs.RecordAuditCommand;
 import app.resourcehub.traceability.business.structs.RecordHistoryCommand;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -56,10 +66,12 @@ public class ReservationBusiness {
     private static final String PAYMENT_SIN_CARGO = "SIN_CARGO";
     private static final String CANCELLATION_HOLDER = "HOLDER";
     private static final String CANCELLATION_MANAGEMENT = "MANAGEMENT";
+    private static final String CANCELLATION_PROFESSIONAL_SESSION = "PROFESSIONAL_SESSION";
     private static final String TARGET_ENTITY_RESERVATION = "RESERVATION";
     private static final String OP_RESERVATION_CREATE = "RESERVATION_CREATE";
     private static final String OP_RESERVATION_MODIFY = "RESERVATION_MODIFY";
     private static final String OP_RESERVATION_CANCEL = "RESERVATION_CANCEL";
+    private static final String OP_SESSION_CANCEL = "WORKSPACE_SESSION_CANCEL";
 
     private final ReservationRepository reservationRepository;
     private final Supplier<ScheduleBusiness> scheduleBusinessSupplier;
@@ -71,6 +83,7 @@ public class ReservationBusiness {
     private final Function<UUID, ResourceNature> resourceNatureLookup;
     private final Predicate<UUID> holderActiveChecker;
     private final Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver;
+    private final Consumer<SessionCancelledNotification> sessionCancelledListener;
 
     public ReservationBusiness(
         ReservationRepository reservationRepository,
@@ -85,6 +98,7 @@ public class ReservationBusiness {
             rulesBusinessSupplier,
             resourceLookup,
             clock,
+            null,
             null,
             null,
             null,
@@ -112,6 +126,7 @@ public class ReservationBusiness {
             auditBusinessSupplier,
             null,
             null,
+            null,
             null
         );
     }
@@ -127,6 +142,34 @@ public class ReservationBusiness {
         Function<UUID, ResourceNature> resourceNatureLookup,
         Predicate<UUID> holderActiveChecker,
         Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver
+    ) {
+        this(
+            reservationRepository,
+            scheduleBusinessSupplier,
+            rulesBusinessSupplier,
+            resourceLookup,
+            clock,
+            historyBusinessSupplier,
+            auditBusinessSupplier,
+            resourceNatureLookup,
+            holderActiveChecker,
+            actorSummaryResolver,
+            null
+        );
+    }
+
+    public ReservationBusiness(
+        ReservationRepository reservationRepository,
+        Supplier<ScheduleBusiness> scheduleBusinessSupplier,
+        Supplier<AvailabilityRulesBusiness> rulesBusinessSupplier,
+        Function<UUID, CatalogResource> resourceLookup,
+        Clock clock,
+        Supplier<ReservationHistoryBusiness> historyBusinessSupplier,
+        Supplier<AuditLogBusiness> auditBusinessSupplier,
+        Function<UUID, ResourceNature> resourceNatureLookup,
+        Predicate<UUID> holderActiveChecker,
+        Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver,
+        Consumer<SessionCancelledNotification> sessionCancelledListener
     ) {
         if (reservationRepository == null) {
             throw new IllegalArgumentException("reservationRepository must not be null");
@@ -153,6 +196,8 @@ public class ReservationBusiness {
         this.resourceNatureLookup = resourceNatureLookup;
         this.holderActiveChecker = holderActiveChecker != null ? holderActiveChecker : id -> true;
         this.actorSummaryResolver = actorSummaryResolver != null ? actorSummaryResolver : ids -> Map.of();
+        this.sessionCancelledListener = sessionCancelledListener != null ? sessionCancelledListener : n -> {
+        };
     }
 
     public Reservation createReservation(
@@ -286,9 +331,9 @@ public class ReservationBusiness {
     ) {
         assertDomainScopeAndHolder(actor, OperationalScope.AMB_03_MANAGEMENT, null);
         if (command == null
-            || command.resourceId() == null
             || command.requestedHolderId() == null
-            || orgContext == null) {
+            || orgContext == null
+            || command.effectiveLines().isEmpty()) {
             throw new ReservationsBusinessException(
                 ErrorCode.VALIDATION_FAILED,
                 "command, resourceId, requestedHolderId and orgContext must not be null"
@@ -302,22 +347,12 @@ public class ReservationBusiness {
             );
         }
         assertDomainScopeAndHolder(actor, OperationalScope.AMB_03_MANAGEMENT, holderId);
-        int units = command.requestedUnits() == null ? 1 : command.requestedUnits();
-        if (units != 1) {
-            throw new ReservationsBusinessException(
-                ErrorCode.VALIDATION_FAILED,
-                "MVP-2 single-line assisted reservation supports requestedUnits = 1"
-            );
-        }
-        TimeInterval slot = new TimeInterval(command.startAt(), command.endAt());
-        CatalogResource resource = resourceLookup.apply(command.resourceId());
-        assertResourceNatureAllowed(actor, resource.id());
-        return persistSingleLineReservation(
-            actor.userId(),
+        return persistCompositeReservation(
+            actor,
             holderId,
             OperationalScope.AMB_03_MANAGEMENT,
-            resource,
-            slot,
+            command.effectiveLines(),
+            !command.lines().isEmpty(),
             orgContext
         );
     }
@@ -328,61 +363,47 @@ public class ReservationBusiness {
         OrganizationContext orgContext
     ) {
         assertDomainScopeAndHolder(actor, OperationalScope.AMB_01_CLIENT, null);
-        if (command == null || command.resourceId() == null || orgContext == null) {
+        if (command == null || orgContext == null || command.effectiveLines().isEmpty()) {
             throw new ReservationsBusinessException(
                 ErrorCode.VALIDATION_FAILED,
                 "command, resourceId and orgContext must not be null"
             );
         }
         assertDomainScopeAndHolder(actor, OperationalScope.AMB_01_CLIENT, command.requestedHolderId());
-        int units = command.requestedUnits() == null ? 1 : command.requestedUnits();
-        if (units != 1) {
-            throw new ReservationsBusinessException(
-                ErrorCode.VALIDATION_FAILED,
-                "MVP-0 simple reservation supports requestedUnits = 1"
-            );
-        }
-
-        TimeInterval slot = new TimeInterval(command.startAt(), command.endAt());
-        CatalogResource resource = resourceLookup.apply(command.resourceId());
-        assertResourceNatureAllowed(actor, resource.id());
-        return persistSingleLineReservation(
-            actor.userId(),
+        return persistCompositeReservation(
+            actor,
             actor.userId(),
             OperationalScope.AMB_01_CLIENT,
-            resource,
-            slot,
+            command.effectiveLines(),
+            !command.lines().isEmpty(),
             orgContext
         );
     }
 
-    private Reservation persistSingleLineReservation(
-        UUID requesterId,
+    private Reservation persistCompositeReservation(
+        ActorContext actor,
         UUID holderId,
         OperationalScope originScope,
-        CatalogResource resource,
-        TimeInterval slot,
+        List<ReservationLineRequest> requests,
+        boolean reportLineErrors,
         OrganizationContext orgContext
     ) {
-        validateSlotBookable(resource, slot, orgContext);
-
-        // Nivel 5 D-5 / AC-003: ausencia de reservas ACTIVE solapadas en [startAt, endAt)
-        List<StoredReservationLine> conflictingLines = reservationRepository.findActiveLinesOverlapping(
-            resource.id(),
-            slot.startAt(),
-            slot.endAt()
-        );
-        if (!conflictingLines.isEmpty()) {
-            throw new ReservationsBusinessException(
-                ErrorCode.BOOKING_CONFLICT,
-                "Requested interval conflicts with an existing active reservation"
-            );
-        }
-
+        UUID requesterId = actor.userId();
         UUID reservationId = UuidV7Utils.generate();
-        UUID lineId = UuidV7Utils.generate();
-        Instant now = clock.instant();
+        List<StoredReservationLine> builtLines = new ArrayList<>(requests.size());
+        List<UUID> canonicalRootKeys = new ArrayList<>(requests.size());
+        validateAndBuildCompositeLines(
+            actor,
+            requests,
+            reportLineErrors,
+            reservationId,
+            null,
+            orgContext,
+            builtLines,
+            canonicalRootKeys
+        );
 
+        Instant now = clock.instant();
         StoredReservation header = new StoredReservation(
             reservationId,
             requesterId,
@@ -406,33 +427,26 @@ public class ReservationBusiness {
             now
         );
 
-        StoredReservationLine line = new StoredReservationLine(
-            lineId,
-            reservationId,
-            (short) 1,
-            resource.id(),
-            resource.rootId(),
-            slot.startAt(),
-            slot.endAt(),
-            1,
-            true,
-            LINE_STATUS_ACTIVE,
-            0L,
-            DEFAULT_CURRENCY
-        );
-
         StoredReservationAggregate persisted;
         try {
             persisted = reservationRepository.insertAggregateWithCanonicalLocks(
-                List.of(resource.rootId()),
+                canonicalRootKeys,
                 header,
-                List.of(line)
+                builtLines
             );
         } catch (ReservationsRepositoryException ex) {
             if ("23P01".equals(ex.getSqlState())) {
+                List<ReservationLineError> conflictLine = reportLineErrors && ex.getConflictLineIndex() != null
+                    ? List.of(new ReservationLineError(
+                        ex.getConflictLineIndex(),
+                        ErrorCode.BOOKING_CONFLICT,
+                        "Requested interval conflicts with an existing active reservation"
+                    ))
+                    : List.of();
                 throw new ReservationsBusinessException(
                     ErrorCode.BOOKING_CONFLICT,
-                    "Requested interval conflicts with an existing active reservation"
+                    "Requested interval conflicts with an existing active reservation",
+                    conflictLine
                 );
             }
             throw ex;
@@ -501,17 +515,13 @@ public class ReservationBusiness {
         } else {
             assertDomainScopeAndHolder(actor, OperationalScope.AMB_01_CLIENT, null);
         }
-        if (reservationId == null || command == null || command.resourceId() == null || orgContext == null) {
+        if (reservationId == null
+            || command == null
+            || orgContext == null
+            || command.effectiveLines().isEmpty()) {
             throw new ReservationsBusinessException(
                 ErrorCode.VALIDATION_FAILED,
                 "reservationId, command, resourceId and orgContext must not be null"
-            );
-        }
-        int units = command.requestedUnits() == null ? 1 : command.requestedUnits();
-        if (units != 1) {
-            throw new ReservationsBusinessException(
-                ErrorCode.VALIDATION_FAILED,
-                "Modification currently supports requestedUnits = 1"
             );
         }
 
@@ -536,49 +546,31 @@ public class ReservationBusiness {
             );
         }
 
-        TimeInterval newSlot = new TimeInterval(command.startAt(), command.endAt());
-        CatalogResource newResource = resourceLookup.apply(command.resourceId());
-        assertResourceNatureAllowed(actor, newResource.id());
-        validateSlotBookable(newResource, newSlot, orgContext);
-
-        List<StoredReservationLine> conflicts = reservationRepository.findActiveLinesOverlappingExcludingReservation(
-            newResource.id(),
-            newSlot.startAt(),
-            newSlot.endAt(),
-            reservationId
-        );
-        if (!conflicts.isEmpty()) {
-            throw new ReservationsBusinessException(
-                ErrorCode.BOOKING_CONFLICT,
-                "Target interval conflicts with another active reservation"
-            );
-        }
-
-        UUID oldRootId = existing.lines().isEmpty()
-            ? newResource.rootId()
-            : existing.lines().getFirst().resourceRootId();
-        StoredReservationLine replacementLine = new StoredReservationLine(
-            UuidV7Utils.generate(),
+        boolean reportLineErrors = !command.lines().isEmpty();
+        List<StoredReservationLine> replacementLines = new ArrayList<>(command.effectiveLines().size());
+        List<UUID> combinedRoots = new ArrayList<>(command.effectiveLines().size());
+        validateAndBuildCompositeLines(
+            actor,
+            command.effectiveLines(),
+            reportLineErrors,
             reservationId,
-            (short) 1,
-            newResource.id(),
-            newResource.rootId(),
-            newSlot.startAt(),
-            newSlot.endAt(),
-            1,
-            true,
-            LINE_STATUS_ACTIVE,
-            0L,
-            DEFAULT_CURRENCY
+            reservationId,
+            orgContext,
+            replacementLines,
+            combinedRoots
         );
+
+        for (StoredReservationLine existingLine : existing.lines()) {
+            combinedRoots.add(existingLine.resourceRootId());
+        }
 
         try {
             StoredReservationAggregate updated = reservationRepository.modifyAggregateWithCanonicalLocks(
-                List.of(oldRootId, newResource.rootId()),
+                combinedRoots,
                 reservationId,
                 existing.reservation().version(),
                 clock.instant(),
-                replacementLine
+                replacementLines
             ).orElseThrow(() -> new ReservationsBusinessException(
                 ErrorCode.TRANSITION_NOT_ALLOWED,
                 "Concurrent modification detected on reservation version"
@@ -586,9 +578,17 @@ public class ReservationBusiness {
             return mapToDomain(updated);
         } catch (ReservationsRepositoryException ex) {
             if ("23P01".equals(ex.getSqlState())) {
+                List<ReservationLineError> conflictLine = reportLineErrors && ex.getConflictLineIndex() != null
+                    ? List.of(new ReservationLineError(
+                        ex.getConflictLineIndex(),
+                        ErrorCode.BOOKING_CONFLICT,
+                        "Target interval conflicts with another active reservation"
+                    ))
+                    : List.of();
                 throw new ReservationsBusinessException(
                     ErrorCode.BOOKING_CONFLICT,
-                    "Target interval conflicts with another active reservation"
+                    "Target interval conflicts with another active reservation",
+                    conflictLine
                 );
             }
             throw ex;
@@ -777,6 +777,223 @@ public class ReservationBusiness {
             authorization().assertWorkspaceResourceAccess(actor, targetPersonResourceId);
         } catch (AccessBusinessException ex) {
             throw new ReservationsBusinessException(ex.getErrorCode(), ex.getMessage());
+        }
+    }
+
+    public ProfessionalSessionCancelResult cancelProfessionalSession(
+        ActorContext actor,
+        CancelProfessionalSessionCommand command,
+        String correlationId
+    ) {
+        String effectiveCorrelationId = resolveCorrelationId(correlationId);
+        UUID targetResourceId = command != null ? command.resourceId() : null;
+        try {
+            assertWorkspaceSessionAccess(actor, targetResourceId);
+            if (command == null
+                || command.resourceId() == null
+                || command.sessionStartAt() == null
+                || command.sessionEndAt() == null
+                || !command.sessionStartAt().isBefore(command.sessionEndAt())) {
+                throw new ReservationsBusinessException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "resourceId, sessionStartAt and sessionEndAt must be non-null with sessionStartAt < sessionEndAt"
+                );
+            }
+            CatalogResource linkedResource = resourceLookup.apply(command.resourceId());
+            if (linkedResource.status() != ResourceStatus.AVAILABLE) {
+                throw new ReservationsBusinessException(
+                    ErrorCode.SCOPE_VIOLATION,
+                    "Linked PERSON resource is not AVAILABLE"
+                );
+            }
+
+            List<StoredCancelledTransition> transitions = reservationRepository
+                .cancelReservationsByPersonSessionWithCanonicalLock(
+                    linkedResource.id(),
+                    command.sessionStartAt(),
+                    command.sessionEndAt(),
+                    CANCELLATION_PROFESSIONAL_SESSION,
+                    clock.instant()
+                );
+
+            List<UUID> cancelledIds = new ArrayList<>(transitions.size());
+            Map<UUID, UUID> holderToReservation = new LinkedHashMap<>();
+            for (StoredCancelledTransition transition : transitions) {
+                Reservation before = mapToDomain(transition.before());
+                Reservation after = mapToDomain(transition.after());
+                String beforeJson = buildNonPiiSnapshotJson(before);
+                String afterJson = buildNonPiiSnapshotJson(after);
+                appendHistory(
+                    HistoryChangeType.CANCELLED,
+                    before.status().name(),
+                    after.status().name(),
+                    actor,
+                    after.holderId(),
+                    beforeJson,
+                    afterJson,
+                    effectiveCorrelationId
+                );
+                recordAcceptedAudit(
+                    effectiveCorrelationId,
+                    OP_SESSION_CANCEL,
+                    after.id(),
+                    actor,
+                    after.holderId(),
+                    afterJson
+                );
+                cancelledIds.add(after.id());
+                holderToReservation.putIfAbsent(after.holderId(), after.id());
+            }
+
+            if (transitions.isEmpty()) {
+                String emptyJson = "{\"sessionResourceId\":\"" + linkedResource.id()
+                    + "\",\"cancelledReservationsCount\":0}";
+                recordAcceptedAudit(
+                    effectiveCorrelationId,
+                    OP_SESSION_CANCEL,
+                    linkedResource.id(),
+                    actor,
+                    actor.userId(),
+                    emptyJson
+                );
+            }
+
+            int emitted = 0;
+            for (Map.Entry<UUID, UUID> entry : holderToReservation.entrySet()) {
+                sessionCancelledListener.accept(new SessionCancelledNotification(
+                    entry.getValue(),
+                    entry.getKey(),
+                    linkedResource.id(),
+                    command.sessionStartAt(),
+                    command.sessionEndAt(),
+                    command.reason()
+                ));
+                emitted++;
+            }
+
+            return new ProfessionalSessionCancelResult(
+                linkedResource.id(),
+                command.sessionStartAt(),
+                command.sessionEndAt(),
+                cancelledIds.size(),
+                cancelledIds,
+                List.copyOf(holderToReservation.keySet()),
+                emitted
+            );
+        } catch (ReservationsBusinessException ex) {
+            recordRejectedAudit(
+                effectiveCorrelationId,
+                OP_SESSION_CANCEL,
+                targetResourceId,
+                actor,
+                actor != null ? actor.userId() : null,
+                ex
+            );
+            throw ex;
+        }
+    }
+
+    private void validateAndBuildCompositeLines(
+        ActorContext actor,
+        List<ReservationLineRequest> requests,
+        boolean reportLineErrors,
+        UUID reservationId,
+        UUID excludeOverlapReservationId,
+        OrganizationContext orgContext,
+        List<StoredReservationLine> outLines,
+        List<UUID> outRootKeys
+    ) {
+        List<ReservationLineError> errors = new ArrayList<>();
+
+        for (int i = 0; i < requests.size(); i++) {
+            ReservationLineRequest req = requests.get(i);
+            if (req == null || req.resourceId() == null) {
+                errors.add(new ReservationLineError(
+                    i,
+                    ErrorCode.VALIDATION_FAILED,
+                    "Line must specify a non-null resourceId"
+                ));
+                continue;
+            }
+            int units = req.requestedUnits() == null ? 1 : req.requestedUnits();
+            if (units != 1) {
+                errors.add(new ReservationLineError(
+                    i,
+                    ErrorCode.VALIDATION_FAILED,
+                    "Reservation currently supports requestedUnits = 1"
+                ));
+                continue;
+            }
+            try {
+                TimeInterval slot = new TimeInterval(req.startAt(), req.endAt());
+                CatalogResource resource = resourceLookup.apply(req.resourceId());
+                assertResourceNatureAllowed(actor, resource.id());
+                validateSlotBookable(resource, slot, orgContext);
+
+                boolean intraConflict = false;
+                for (StoredReservationLine prior : outLines) {
+                    if (prior.resourceId().equals(resource.id())
+                        && prior.startAt().isBefore(slot.endAt())
+                        && slot.startAt().isBefore(prior.endAt())) {
+                        errors.add(new ReservationLineError(
+                            i,
+                            ErrorCode.BOOKING_CONFLICT,
+                            "Line conflicts with another line in the same reservation"
+                        ));
+                        intraConflict = true;
+                        break;
+                    }
+                }
+                if (intraConflict) {
+                    continue;
+                }
+
+                List<StoredReservationLine> conflicts = excludeOverlapReservationId == null
+                    ? reservationRepository.findActiveLinesOverlapping(
+                        resource.id(), slot.startAt(), slot.endAt()
+                    )
+                    : reservationRepository.findActiveLinesOverlappingExcludingReservation(
+                        resource.id(), slot.startAt(), slot.endAt(), excludeOverlapReservationId
+                    );
+                if (!conflicts.isEmpty()) {
+                    errors.add(new ReservationLineError(
+                        i,
+                        ErrorCode.BOOKING_CONFLICT,
+                        "Requested interval conflicts with an existing active reservation"
+                    ));
+                    continue;
+                }
+
+                outRootKeys.add(resource.rootId());
+                outLines.add(new StoredReservationLine(
+                    UuidV7Utils.generate(),
+                    reservationId,
+                    (short) (i + 1),
+                    resource.id(),
+                    resource.rootId(),
+                    slot.startAt(),
+                    slot.endAt(),
+                    1,
+                    true,
+                    LINE_STATUS_ACTIVE,
+                    0L,
+                    DEFAULT_CURRENCY
+                ));
+            } catch (SharedDomainException ex) {
+                errors.add(new ReservationLineError(i, ex.getErrorCode(), ex.getMessage()));
+            }
+        }
+
+        if (!errors.isEmpty()) {
+            ErrorCode primaryCode = errors.getFirst().errorCode();
+            String message = errors.size() == 1
+                ? errors.getFirst().message()
+                : "Composite reservation validation failed on " + errors.size() + " lines";
+            throw new ReservationsBusinessException(
+                primaryCode,
+                message,
+                reportLineErrors ? errors : List.of()
+            );
         }
     }
 
