@@ -39,6 +39,15 @@ public final class B {
             catalogLookup,
             effectiveClock
         );
+        rulesBusiness.registerHierarchyFamilyLookup(resourceId ->
+            app.resourcehub.resources.business.B.isInitialized()
+                ? app.resourcehub.resources.business.B.resources().getHierarchyFamily(resourceId)
+                : new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+                    catalogLookup.apply(resourceId),
+                    java.util.List.of(),
+                    java.util.List.of()
+                )
+        );
     }
 
     public static ScheduleBusiness schedules() {

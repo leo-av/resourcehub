@@ -3,6 +3,7 @@ package app.resourcehub.resources;
 import app.resourcehub.resources.business.logic.instance.ResourceBusiness;
 import app.resourcehub.resources.business.logic.instance.ResourceTypeBusiness;
 import app.resourcehub.resources.business.structs.CatalogResource;
+import app.resourcehub.resources.business.structs.ResourceHierarchyFamily;
 import app.resourcehub.resources.business.structs.ResourceStatus;
 import app.resourcehub.resources.business.structs.ResourceType;
 import app.resourcehub.resources.business.structs.ResourcesBusinessException;
@@ -17,6 +18,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -489,6 +491,100 @@ class CatalogBusinessTest {
         assertThat(enlarged.capacity()).isEqualTo(12);
     }
 
+    @Test
+    @DisplayName("TT-046 [PRU-01 / RN-CAT-004]: Arbol ltree, max_resource_depth (500302), anti-ciclos (500303) y getHierarchyFamily")
+    void tt046HierarchyTreeValidationDepthCyclesAndSubtreeReparenting() {
+        ResourceType spaceType = resourceTypeBusiness.createResourceType(
+            "SPORT",
+            "Espacios Deportivos",
+            "Arbol ltree",
+            ResourceNature.SPACE
+        );
+        resourceBusiness.registerMaxResourceDepthSupplier(() -> 3);
+
+        CatalogResource pabellon = resourceBusiness.createResource(
+            spaceType.id(), "PAB-01", "Pabellon Central", null, 1, false, false, null, null
+        );
+        CatalogResource alaNorte = resourceBusiness.createResource(
+            spaceType.id(), "ALA-N", "Ala Norte", null, 1, false, false, null, pabellon.id()
+        );
+        CatalogResource pistaA = resourceBusiness.createResource(
+            spaceType.id(), "PISTA-A", "Pista A", null, 1, false, false, null, alaNorte.id()
+        );
+        CatalogResource pistaB = resourceBusiness.createResource(
+            spaceType.id(), "PISTA-B", "Pista B", null, 1, false, false, null, alaNorte.id()
+        );
+
+        assertThat(pabellon.depth()).isEqualTo((short) 1);
+        assertThat(pabellon.rootId()).isEqualTo(pabellon.id());
+        assertThat(alaNorte.depth()).isEqualTo((short) 2);
+        assertThat(alaNorte.rootId()).isEqualTo(pabellon.id());
+        assertThat(alaNorte.hierarchyPath()).isEqualTo(pabellon.hierarchyPath() + ".r_" + alaNorte.id().toString().replace("-", ""));
+        assertThat(pistaA.depth()).isEqualTo((short) 3);
+        assertThat(pistaA.rootId()).isEqualTo(pabellon.id());
+
+        // Nivel 4 excede max_resource_depth = 3 -> CATALOG_HIERARCHY_DEPTH_EXCEEDED (500302)
+        assertThatThrownBy(() -> resourceBusiness.createResource(
+            spaceType.id(), "SUB-4", "Subpista Nivel 4", null, 1, false, false, null, pistaA.id()
+        ))
+            .isInstanceOf(ResourcesBusinessException.class)
+            .extracting(ex -> ((ResourcesBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.CATALOG_HIERARCHY_DEPTH_EXCEEDED);
+
+        // Familia de Ala Norte: ancestro = Pabellon; descendientes = {Pista-A, Pista-B}
+        ResourceHierarchyFamily familyAla = resourceBusiness.getHierarchyFamily(alaNorte.id());
+        assertThat(familyAla.target().id()).isEqualTo(alaNorte.id());
+        assertThat(familyAla.ancestors()).extracting(CatalogResource::id).containsExactly(pabellon.id());
+        assertThat(familyAla.descendants()).extracting(CatalogResource::id).containsExactlyInAnyOrder(pistaA.id(), pistaB.id());
+
+        // Familia de Pista-A: ancestros = {Pabellon, Ala Norte}, 0 descendientes (excluye hermano Pista-B!)
+        ResourceHierarchyFamily familyPistaA = resourceBusiness.getHierarchyFamily(pistaA.id());
+        assertThat(familyPistaA.ancestors()).extracting(CatalogResource::id).containsExactly(pabellon.id(), alaNorte.id());
+        assertThat(familyPistaA.descendants()).isEmpty();
+        assertThat(familyPistaA.relatedIds()).doesNotContain(pistaB.id());
+
+        // Anti-ciclo: auto-referencia y padre -> descendiente -> CATALOG_HIERARCHY_CYCLE_DETECTED (500303)
+        assertThatThrownBy(() -> resourceBusiness.updateParent(pabellon.id(), pabellon.id()))
+            .isInstanceOf(ResourcesBusinessException.class)
+            .extracting(ex -> ((ResourcesBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.CATALOG_HIERARCHY_CYCLE_DETECTED);
+
+        assertThatThrownBy(() -> resourceBusiness.updateParent(pabellon.id(), pistaA.id()))
+            .isInstanceOf(ResourcesBusinessException.class)
+            .extracting(ex -> ((ResourcesBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.CATALOG_HIERARCHY_CYCLE_DETECTED);
+
+        // Mover subarbol AlaNorte (altura 2) bajo otro padre de profundidad 2 -> 2 + 2 = 4 > 3 -> 500302
+        CatalogResource anexo = resourceBusiness.createResource(
+            spaceType.id(), "ANEXO", "Anexo", null, 1, false, false, null, null
+        );
+        CatalogResource anexoPlanta = resourceBusiness.createResource(
+            spaceType.id(), "ANEXO-P1", "Anexo P1", null, 1, false, false, null, anexo.id()
+        );
+        assertThatThrownBy(() -> resourceBusiness.updateParent(alaNorte.id(), anexoPlanta.id()))
+            .isInstanceOf(ResourcesBusinessException.class)
+            .extracting(ex -> ((ResourcesBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.CATALOG_HIERARCHY_DEPTH_EXCEEDED);
+
+        // Desvincular AlaNorte (parentId = null) actualiza rootId y depth en AlaNorte (d=1) y sus hijos (d=2)
+        CatalogResource detachedAla = resourceBusiness.updateParent(alaNorte.id(), null);
+        assertThat(detachedAla.parentId()).isNull();
+        assertThat(detachedAla.rootId()).isEqualTo(alaNorte.id());
+        assertThat(detachedAla.depth()).isEqualTo((short) 1);
+        CatalogResource refreshedPistaA = resourceBusiness.findById(pistaA.id()).orElseThrow();
+        assertThat(refreshedPistaA.rootId()).isEqualTo(alaNorte.id());
+        assertThat(refreshedPistaA.depth()).isEqualTo((short) 2);
+        assertThat(refreshedPistaA.hierarchyPath()).startsWith(detachedAla.hierarchyPath() + ".");
+
+        // Ahora anexoPlanta (d=2) si admite mover hoja pistaB? PistaB tiene altura 1 (2 + 1 = 3 <= 3 -> OK),
+        // o AlaNorte (altura 2) bajo anexo (d=1) -> 1 + 2 = 3 <= 3 -> OK!
+        CatalogResource movedAla = resourceBusiness.updateParent(alaNorte.id(), anexo.id());
+        assertThat(movedAla.rootId()).isEqualTo(anexo.id());
+        assertThat(movedAla.depth()).isEqualTo((short) 2);
+        assertThat(resourceBusiness.findById(pistaA.id()).orElseThrow().rootId()).isEqualTo(anexo.id());
+        assertThat(resourceBusiness.findById(pistaA.id()).orElseThrow().depth()).isEqualTo((short) 3);
+    }
+
     private static final class InMemoryResourceTypeRepository extends ResourceTypeRepository {
         private final Map<UUID, StoredResourceType> byId = new LinkedHashMap<>();
         private String forcedSqlState;
@@ -651,6 +747,68 @@ class CatalogBusinessTest {
             );
             byId.put(id, updated);
             return updated;
+        }
+
+        @Override
+        public List<StoredResource> findAncestors(String hierarchyPath, UUID excludeResourceId) {
+            return byId.values().stream()
+                .filter(r -> !r.id().equals(excludeResourceId)
+                    && isAncestorOrEqual(r.hierarchyPath(), hierarchyPath))
+                .sorted(Comparator.comparingInt(StoredResource::depth))
+                .toList();
+        }
+
+        @Override
+        public List<StoredResource> findDescendants(String hierarchyPath, UUID excludeResourceId) {
+            return byId.values().stream()
+                .filter(r -> !r.id().equals(excludeResourceId)
+                    && isAncestorOrEqual(hierarchyPath, r.hierarchyPath()))
+                .sorted(Comparator.comparingInt(StoredResource::depth)
+                    .thenComparing(StoredResource::createdAt)
+                    .thenComparing(StoredResource::id))
+                .toList();
+        }
+
+        @Override
+        public StoredResource updateHierarchySubtree(
+            UUID targetId,
+            UUID newParentId,
+            UUID newRootId,
+            String oldHierarchyPath,
+            String newHierarchyPath,
+            short oldDepth,
+            short newDepth,
+            Instant updatedAt
+        ) {
+            StoredResource currentTarget = byId.get(targetId);
+            StoredResource updatedTarget = new StoredResource(
+                currentTarget.id(), currentTarget.resourceTypeId(), currentTarget.code(), currentTarget.name(),
+                currentTarget.description(), currentTarget.status(), currentTarget.capacity(),
+                currentTarget.requiresApproval(), currentTarget.allowProfessionalApproval(),
+                newParentId, newRootId, newHierarchyPath, newDepth,
+                currentTarget.linkedUserId(), currentTarget.createdAt(), updatedAt
+            );
+            byId.put(targetId, updatedTarget);
+
+            for (StoredResource item : List.copyOf(byId.values())) {
+                if (!item.id().equals(targetId) && isAncestorOrEqual(oldHierarchyPath, item.hierarchyPath())) {
+                    String suffix = item.hierarchyPath().substring(oldHierarchyPath.length());
+                    short movedDepth = (short) (newDepth + (item.depth() - oldDepth));
+                    StoredResource movedChild = new StoredResource(
+                        item.id(), item.resourceTypeId(), item.code(), item.name(),
+                        item.description(), item.status(), item.capacity(),
+                        item.requiresApproval(), item.allowProfessionalApproval(),
+                        item.parentId(), newRootId, newHierarchyPath + suffix, movedDepth,
+                        item.linkedUserId(), item.createdAt(), updatedAt
+                    );
+                    byId.put(item.id(), movedChild);
+                }
+            }
+            return updatedTarget;
+        }
+
+        private static boolean isAncestorOrEqual(String ancestorPath, String candidatePath) {
+            return candidatePath.equals(ancestorPath) || candidatePath.startsWith(ancestorPath + ".");
         }
     }
 }

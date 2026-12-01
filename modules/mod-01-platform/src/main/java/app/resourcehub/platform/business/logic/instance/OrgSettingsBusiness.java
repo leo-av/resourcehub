@@ -10,6 +10,7 @@ import app.resourcehub.shared.business.structs.ErrorCode;
 import app.resourcehub.shared.business.structs.OperationalScope;
 import java.time.Clock;
 import java.time.ZoneId;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -30,6 +31,10 @@ public class OrgSettingsBusiness {
         }
         this.orgSettingsRepository = orgSettingsRepository;
         this.clock = clock != null ? clock : Clock.systemUTC();
+    }
+
+    public Optional<OrganizationSettings> findCurrentOrgSettings() {
+        return orgSettingsRepository.findSingleton().map(OrgSettingsBusiness::mapToDomain);
     }
 
     public OrganizationSettings getOrgSettings(UUID organizationId) {

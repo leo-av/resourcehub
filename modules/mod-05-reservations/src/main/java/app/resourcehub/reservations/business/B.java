@@ -81,6 +81,12 @@ public final class B {
         if (app.resourcehub.resources.business.B.isInitialized()) {
             app.resourcehub.resources.business.B.resources()
                 .registerFutureOccupancyCheckPort(R.reservations()::findMaxCommittedFutureUnits);
+            java.util.function.Function<
+                UUID,
+                app.resourcehub.resources.business.structs.ResourceHierarchyFamily
+            > hierarchyLookup = app.resourcehub.resources.business.B.resources()::getHierarchyFamily;
+            availabilityBusiness.registerHierarchyFamilyLookup(hierarchyLookup);
+            reservationBusiness.registerHierarchyFamilyLookup(hierarchyLookup);
         }
     }
 

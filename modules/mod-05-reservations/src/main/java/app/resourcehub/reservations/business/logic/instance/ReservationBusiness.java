@@ -27,6 +27,7 @@ import app.resourcehub.reservations.repository.structs.StoredReservation;
 import app.resourcehub.reservations.repository.structs.StoredReservationAggregate;
 import app.resourcehub.reservations.repository.structs.StoredReservationLine;
 import app.resourcehub.resources.business.structs.CatalogResource;
+import app.resourcehub.resources.business.structs.ResourceHierarchyFamily;
 import app.resourcehub.resources.business.structs.ResourceStatus;
 import app.resourcehub.shared.business.structs.ActorContext;
 import app.resourcehub.shared.business.structs.ActorType;
@@ -85,6 +86,7 @@ public class ReservationBusiness {
     private final Predicate<UUID> holderActiveChecker;
     private final Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver;
     private final Consumer<SessionCancelledNotification> sessionCancelledListener;
+    private volatile Function<UUID, ResourceHierarchyFamily> hierarchyFamilyLookup;
 
     public ReservationBusiness(
         ReservationRepository reservationRepository,
@@ -199,6 +201,12 @@ public class ReservationBusiness {
         this.actorSummaryResolver = actorSummaryResolver != null ? actorSummaryResolver : ids -> Map.of();
         this.sessionCancelledListener = sessionCancelledListener != null ? sessionCancelledListener : n -> {
         };
+    }
+
+    public void registerHierarchyFamilyLookup(
+        Function<UUID, ResourceHierarchyFamily> hierarchyFamilyLookup
+    ) {
+        this.hierarchyFamilyLookup = hierarchyFamilyLookup;
     }
 
     public Reservation createReservation(
@@ -394,6 +402,7 @@ public class ReservationBusiness {
         List<StoredReservationLine> builtLines = new ArrayList<>(requests.size());
         List<UUID> canonicalRootKeys = new ArrayList<>(requests.size());
         Map<UUID, Integer> capacityByResourceId = new LinkedHashMap<>();
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId = new LinkedHashMap<>();
         validateAndBuildCompositeLines(
             actor,
             requests,
@@ -403,7 +412,8 @@ public class ReservationBusiness {
             orgContext,
             builtLines,
             canonicalRootKeys,
-            capacityByResourceId
+            capacityByResourceId,
+            hierarchyRelatedIdsByResourceId
         );
 
         Instant now = clock.instant();
@@ -436,7 +446,8 @@ public class ReservationBusiness {
                 canonicalRootKeys,
                 header,
                 builtLines,
-                capacityByResourceId
+                capacityByResourceId,
+                hierarchyRelatedIdsByResourceId
             );
         } catch (ReservationsRepositoryException ex) {
             if (ex.isCapacityExceeded()) {
@@ -568,6 +579,7 @@ public class ReservationBusiness {
         List<StoredReservationLine> replacementLines = new ArrayList<>(command.effectiveLines().size());
         List<UUID> combinedRoots = new ArrayList<>(command.effectiveLines().size());
         Map<UUID, Integer> capacityByResourceId = new LinkedHashMap<>();
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId = new LinkedHashMap<>();
         validateAndBuildCompositeLines(
             actor,
             command.effectiveLines(),
@@ -577,7 +589,8 @@ public class ReservationBusiness {
             orgContext,
             replacementLines,
             combinedRoots,
-            capacityByResourceId
+            capacityByResourceId,
+            hierarchyRelatedIdsByResourceId
         );
 
         for (StoredReservationLine existingLine : existing.lines()) {
@@ -591,7 +604,8 @@ public class ReservationBusiness {
                 existing.reservation().version(),
                 clock.instant(),
                 replacementLines,
-                capacityByResourceId
+                capacityByResourceId,
+                hierarchyRelatedIdsByResourceId
             ).orElseThrow(() -> new ReservationsBusinessException(
                 ErrorCode.TRANSITION_NOT_ALLOWED,
                 "Concurrent modification detected on reservation version"
@@ -937,7 +951,8 @@ public class ReservationBusiness {
         OrganizationContext orgContext,
         List<StoredReservationLine> outLines,
         List<UUID> outRootKeys,
-        Map<UUID, Integer> outCapacityByResourceId
+        Map<UUID, Integer> outCapacityByResourceId,
+        Map<UUID, List<UUID>> outHierarchyRelatedIdsByResourceId
     ) {
         List<ReservationLineError> errors = new ArrayList<>();
 
@@ -962,9 +977,10 @@ public class ReservationBusiness {
             }
             try {
                 TimeInterval slot = new TimeInterval(req.startAt(), req.endAt());
-                CatalogResource resource = resourceLookup.apply(req.resourceId());
+                ResourceHierarchyFamily family = resolveHierarchyFamily(req.resourceId());
+                CatalogResource resource = family.target();
                 assertResourceNatureAllowed(actor, resource.id());
-                validateSlotBookable(resource, slot, orgContext);
+                validateSlotBookable(family, slot, orgContext);
 
                 if (units > resource.capacity()) {
                     errors.add(new ReservationLineError(
@@ -973,6 +989,39 @@ public class ReservationBusiness {
                         "Requested units exceed resource capacity"
                     ));
                     continue;
+                }
+
+                List<UUID> relatedIds = family.relatedIds();
+                if (!relatedIds.isEmpty()) {
+                    boolean intraHierarchyConflict = false;
+                    for (StoredReservationLine prior : outLines) {
+                        if (relatedIds.contains(prior.resourceId())
+                            && prior.startAt().isBefore(slot.endAt())
+                            && slot.startAt().isBefore(prior.endAt())) {
+                            errors.add(new ReservationLineError(
+                                i,
+                                ErrorCode.BOOKING_CONFLICT,
+                                "Line conflicts with parent/child resource in the same reservation"
+                            ));
+                            intraHierarchyConflict = true;
+                            break;
+                        }
+                    }
+                    if (intraHierarchyConflict) {
+                        continue;
+                    }
+                    List<StoredReservationLine> hierarchyOverlaps = reservationRepository
+                        .findActiveLinesOverlappingForResources(
+                            relatedIds, slot.startAt(), slot.endAt(), excludeOverlapReservationId
+                        );
+                    if (!hierarchyOverlaps.isEmpty()) {
+                        errors.add(new ReservationLineError(
+                            i,
+                            ErrorCode.BOOKING_CONFLICT,
+                            "Requested interval conflicts with an ancestor or descendant active reservation"
+                        ));
+                        continue;
+                    }
                 }
 
                 List<StoredReservationLine> priorOverlaps = new ArrayList<>();
@@ -1029,6 +1078,9 @@ public class ReservationBusiness {
 
                 boolean exclusive = resource.capacity() == 1;
                 outCapacityByResourceId.put(resource.id(), resource.capacity());
+                if (!relatedIds.isEmpty()) {
+                    outHierarchyRelatedIdsByResourceId.put(resource.id(), relatedIds);
+                }
                 outRootKeys.add(resource.rootId());
                 outLines.add(new StoredReservationLine(
                     UuidV7Utils.generate(),
@@ -1062,9 +1114,14 @@ public class ReservationBusiness {
         }
     }
 
-    private void validateSlotBookable(CatalogResource resource, TimeInterval slot, OrganizationContext orgContext) {
-        // Nivel 1 D-5: recurso habilitado
-        if (resource.status() != ResourceStatus.AVAILABLE) {
+    private void validateSlotBookable(
+        ResourceHierarchyFamily family,
+        TimeInterval slot,
+        OrganizationContext orgContext
+    ) {
+        CatalogResource resource = family.target();
+        // Nivel 1 D-5: recurso habilitado (propaga DISABLED desde ancestros RN-CAT-002/004)
+        if (isSelfOrAncestorDisabled(family)) {
             throw new ReservationsBusinessException(
                 ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE,
                 "Resource is not AVAILABLE for booking: " + resource.id()
@@ -1081,13 +1138,36 @@ public class ReservationBusiness {
             );
         }
 
-        // Nivel 2 D-5: ausencia de bloqueos temporales activos solapados
+        // Nivel 2 D-5: ausencia de bloqueos temporales activos solapados (incluye ancestros/descendientes)
         if (rulesBusinessSupplier.get().hasActiveBlockOverlapping(resource.id(), slot)) {
             throw new ReservationsBusinessException(
                 ErrorCode.AVAILABILITY_RESOURCE_BLOCKED,
                 "Resource has an active temporal block in the requested interval"
             );
         }
+    }
+
+    private ResourceHierarchyFamily resolveHierarchyFamily(UUID resourceId) {
+        Function<UUID, ResourceHierarchyFamily> lookup = hierarchyFamilyLookup;
+        if (lookup != null) {
+            ResourceHierarchyFamily family = lookup.apply(resourceId);
+            if (family != null) {
+                return family;
+            }
+        }
+        return new ResourceHierarchyFamily(resourceLookup.apply(resourceId), List.of(), List.of());
+    }
+
+    private static boolean isSelfOrAncestorDisabled(ResourceHierarchyFamily family) {
+        if (family.target().status() != ResourceStatus.AVAILABLE) {
+            return true;
+        }
+        for (CatalogResource ancestor : family.ancestors()) {
+            if (ancestor.status() != ResourceStatus.AVAILABLE) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String resolveCancellationSource(ActorContext actor) {

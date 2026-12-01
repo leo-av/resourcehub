@@ -10,6 +10,30 @@ public record CreateResourceCommand(
     int capacity,
     boolean requiresApproval,
     boolean allowProfessionalApproval,
-    UUID linkedUserId
+    UUID linkedUserId,
+    UUID parentId
 ) {
+
+    public CreateResourceCommand(
+        UUID resourceTypeId,
+        String code,
+        String name,
+        String description,
+        int capacity,
+        boolean requiresApproval,
+        boolean allowProfessionalApproval,
+        UUID linkedUserId
+    ) {
+        this(
+            resourceTypeId,
+            code,
+            name,
+            description,
+            capacity,
+            requiresApproval,
+            allowProfessionalApproval,
+            linkedUserId,
+            null
+        );
+    }
 }
