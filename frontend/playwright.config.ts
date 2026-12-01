@@ -2,19 +2,8 @@ import fs from 'node:fs';
 import { defineConfig } from '@playwright/test';
 
 function resolveChromiumExecutable(): string | undefined {
-  const candidates = [
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-    '/opt/ms-playwright/chromium-1255/chrome-linux64/chrome',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ];
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return undefined;
+  const explicit = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  return explicit && fs.existsSync(explicit) ? explicit : undefined;
 }
 
 const executablePath = resolveChromiumExecutable();
@@ -22,6 +11,9 @@ const executablePath = resolveChromiumExecutable();
 export default defineConfig({
   testDir: './e2e',
   timeout: 30_000,
+  expect: {
+    timeout: 10_000,
+  },
   fullyParallel: false,
   workers: 1,
   reporter: [['list']],
@@ -29,7 +21,10 @@ export default defineConfig({
     headless: true,
     launchOptions: {
       ...(executablePath ? { executablePath } : {}),
-      args: ['--host-resolver-rules=MAP *.localhost 127.0.0.1'],
+      args: [
+        '--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable',
+        '--host-resolver-rules=MAP *.localhost 127.0.0.1',
+      ],
     },
   },
   webServer: {
@@ -37,5 +32,7 @@ export default defineConfig({
     url: 'http://127.0.0.1:4173/healthz',
     reuseExistingServer: false,
     timeout: 15_000,
+    stdout: 'pipe',
+    stderr: 'pipe',
   },
 });

@@ -863,9 +863,9 @@ function createSpaServer(distDir) {
 const appServer = createSpaServer(webClienteDist);
 const backofficeServer = createSpaServer(backOfficeDist);
 
-appServer.listen(4173, '127.0.0.1', () => {
-  console.log('[E2E] WebCliente (EXP-01) escuchando en http://127.0.0.1:4173');
-});
-backofficeServer.listen(4174, '127.0.0.1', () => {
-  console.log('[E2E] BackOffice (EXP-02) escuchando en http://127.0.0.1:4174');
+backofficeServer.listen(4174, () => {
+  console.log('[E2E] BackOffice (EXP-02) escuchando en http://localhost:4174');
+  appServer.listen(4173, () => {
+    console.log('[E2E] WebCliente (EXP-01) escuchando en http://localhost:4173');
+  });
 });

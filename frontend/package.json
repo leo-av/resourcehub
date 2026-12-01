@@ -8,10 +8,11 @@
     "apps/*"
   ],
   "scripts": {
-    "typecheck": "npm run typecheck --workspaces",
+    "build:shared": "npm run build --workspace=packages/shared-ui-contracts",
+    "typecheck": "npm run build:shared && npm run typecheck --workspaces",
     "lint:xf": "npm run lint:xf --workspace=packages/shared-ui-contracts",
-    "test:unit": "npm run test --workspaces --if-present",
-    "build": "npm run build --workspace=packages/shared-ui-contracts && npm run build --workspace=apps/web-cliente && npm run build --workspace=apps/backoffice",
+    "test:unit": "npm run build:shared && npm run test --workspaces --if-present",
+    "build": "npm run build:shared && npm run build --workspace=apps/web-cliente && npm run build --workspace=apps/backoffice",
     "verify:bundle-isolation": "node scripts/verify-bundle-isolation.mjs",
     "test:e2e": "playwright test",
     "verify": "npm run lint:xf && npm run typecheck && npm run test:unit && npm run build && npm run verify:bundle-isolation && npm run test:e2e"
