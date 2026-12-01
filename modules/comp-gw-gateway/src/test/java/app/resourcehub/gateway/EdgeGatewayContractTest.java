@@ -7,13 +7,17 @@ import app.resourcehub.platform.business.structs.ErrorCatalogEntry;
 import app.resourcehub.shared.api.structs.ErrorDetail;
 import app.resourcehub.shared.api.structs.InternalProblem;
 import app.resourcehub.shared.api.structs.ResponseWrapper;
+import app.resourcehub.shared.business.structs.ActorContext;
+import app.resourcehub.shared.business.structs.ActorType;
 import app.resourcehub.shared.business.structs.ErrorCode;
+import app.resourcehub.shared.business.structs.OperationalScope;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -289,6 +293,41 @@ class EdgeGatewayContractTest {
             .containsExactly(new app.resourcehub.gateway.business.structs.TranslatedErrorDetail(
                 null, "Error de validación en los datos enviados"
             ));
+    }
+
+    @Test
+    @DisplayName("PRU-SEG-01 [TT-033]: Rutas /api/v1/organizations y /audit-logs dan 404/300001 desde host tenant")
+    void shouldRejectPlatformRoutesOnTenantHostWith404AndAllowOnPlatformHost() {
+        var gateway = app.resourcehub.gateway.api.A.edgeGateway();
+        ActorContext paActor = new ActorContext(
+            UUID.fromString("01936a00-0000-7000-8000-000000000099"),
+            null,
+            ActorType.PLATFORM_ADMIN,
+            "PA",
+            OperationalScope.PLATFORM,
+            null,
+            Set.of()
+        );
+        for (String path : List.of(
+            "/api/v1/organizations",
+            "/api/v1/organizations/01936a00-0000-7000-8000-000000000001/resume-provisioning",
+            "/api/v1/organizations/01936a00-0000-7000-8000-000000000001/suspend",
+            "/api/v1/audit-logs"
+        )) {
+            GatewayResponse<Void> tenantHostResp = gateway.enforcePerimeter(
+                new GatewayRequest("org-alfa.resourcehub.app", path, "POST", Map.of(), null),
+                paActor,
+                UUID.fromString("01936a00-0000-7000-8000-000000000001")
+            ).orElseThrow();
+            assertThat(tenantHostResp.httpStatus()).isEqualTo(404);
+            assertThat(tenantHostResp.body().code()).isEqualTo(300001);
+
+            assertThat(gateway.enforcePerimeter(
+                new GatewayRequest("platform.resourcehub.app", path, "POST", Map.of(), null),
+                paActor,
+                null
+            )).isEmpty();
+        }
     }
 
     private static ErrorCatalogEntry entry(

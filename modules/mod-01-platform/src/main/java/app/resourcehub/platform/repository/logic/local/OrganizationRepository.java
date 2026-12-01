@@ -105,6 +105,57 @@ public class OrganizationRepository extends PostgresRepository {
         }, "OrganizationRepository.insert");
     }
 
+    public void updateStatus(UUID id, String status, Instant updatedAt) {
+        String sql = """
+            UPDATE platform_catalog.organization
+            SET status = ?, updated_at = ?
+            WHERE id = ?
+            """;
+        executeWithConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, status);
+                ps.setTimestamp(2, Timestamp.from(updatedAt));
+                ps.setObject(3, id);
+                ps.executeUpdate();
+            }
+            return null;
+        }, "OrganizationRepository.updateStatus");
+    }
+
+    public void updateSchemaVersion(UUID id, String schemaVersion, Instant updatedAt) {
+        String sql = """
+            UPDATE platform_catalog.organization
+            SET current_schema_version = ?, updated_at = ?
+            WHERE id = ?
+            """;
+        executeWithConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, schemaVersion);
+                ps.setTimestamp(2, Timestamp.from(updatedAt));
+                ps.setObject(3, id);
+                ps.executeUpdate();
+            }
+            return null;
+        }, "OrganizationRepository.updateSchemaVersion");
+    }
+
+    public void markArchived(UUID id, Instant archivedAt) {
+        String sql = """
+            UPDATE platform_catalog.organization
+            SET status = 'ARCHIVED', archived_at = ?, updated_at = ?
+            WHERE id = ?
+            """;
+        executeWithConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setTimestamp(1, Timestamp.from(archivedAt));
+                ps.setTimestamp(2, Timestamp.from(archivedAt));
+                ps.setObject(3, id);
+                ps.executeUpdate();
+            }
+            return null;
+        }, "OrganizationRepository.markArchived");
+    }
+
     private static StoredOrganization mapRow(ResultSet rs) throws SQLException {
         Timestamp archivedTs = rs.getTimestamp("archived_at");
         Instant archivedAt = archivedTs != null ? archivedTs.toInstant() : null;
