@@ -38,7 +38,7 @@ public final class B {
         Consumer<GatewaySecurityAudit> securityAuditRecorder
     ) {
         Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
-        hostRoutingBusiness = new HostRoutingBusiness();
+        hostRoutingBusiness = new HostRoutingBusiness(R.orgStatusCache());
         errorTranslationBusiness = new ErrorTranslationBusiness(R.errorCatalogCache(), effectiveClock);
         scopeEnforcementBusiness = new ScopeEnforcementBusiness(
             tokenValidator,

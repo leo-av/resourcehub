@@ -9,8 +9,8 @@ description: Punto de entrada metodológico y coordinador del ciclo completo de 
 | :--- | :--- |
 | **Identificador de SKILL** | `RH-SKILL-WORKFLOW` |
 | **Nombre de activación** | `resourcehub-development-workflow` |
-| **Versión de la SKILL** | `v1.1.0` |
-| **Fecha de vigencia** | `2026-11-27` |
+| **Versión de la SKILL** | `v1.2.0` |
+| **Fecha de vigencia** | `2026-12-01` |
 | **Ámbito** | Específica del proyecto **ResourceHub** (`.agents/skills/resourcehub-development-workflow/`) |
 | **Estándares base (`APPROVED`)** | `ResourceHub — Flujo de Desarrollo SDD y TDD v1.0` (`RH-FLU-SDD-TDD-v1.0`), `Guía de Preparación para Desarrollo con Agentes v1.0` (`RH-GUI-AGE-v1.0`), `Backlog Técnico Implementable v1.0` (`RH-BACK-TEC-IMP-v1.0`), `Matriz de Dependencias del Backlog v1.0` (`RH-MAT-DEP-BACK-v1.0`), `DEC-099` (Flujo `develop` Preproducción → `main` Producción) |
 | **SKILLs orquestadas** | `resourcehub-sdd` (especificación y `QG-01..02`), `resourcehub-tdd` (ciclo `RED -> GREEN -> REFACTOR` y `QG-03..05`), `xf-architecture` (`DTD-003`), `response-wrapper` (`DTD-007`), `document-version-management` (versionado en Google Drive) |
@@ -122,11 +122,12 @@ flowchart TD
    - Aplica `.agents/skills/document-version-management/SKILL.md`.
    - Mantén todo documento nuevo o modificado en estado `UNDER REVIEW` hasta que el usuario lo apruebe explícitamente (jamás muevas versiones anteriores a `@old/` antes de recibir la aprobación explícita del usuario).
 
-### Fase 8 — Finalización, Pull Request hacia `develop`, Quality Gate `QG-06` y Promoción a `main`
+### Fase 8 — Finalización, Pull Request hacia `develop`, Quality Gate `QG-06`, Etiquetado de MVP/Hito y Promoción a `main`
 
 1. Abre la Pull Request de la rama de trabajo hacia **`develop` (Preproducción)** (o hacia `main` únicamente si se trata de un `hotfix/*` productivo) utilizando `.github/pull_request_template.md` y espera la luz verde de `ci-pr.yml`.
 2. Verifica el cumplimiento de **`QG-06`** y presenta al usuario el informe estandarizado de cierre con las **7 evidencias obligatorias** (Sección 7).
-3. Tras la aprobación y fusión en `develop`, `ci-develop.yml` certifica el entorno de Preproducción. La promoción a **`main` (Producción)** se efectúa mediante PR dedicada `develop -> main` una vez superadas las validaciones de Preproducción (y al completar un `MVP-*` / `HITO-01..08`).
+3. Tras la aprobación y fusión en `develop`, `ci-develop.yml` certifica el entorno de Preproducción. **Etiquetado obligatorio de MVP / Hito:** Cada vez que se cierre un `MVP-*` o un `HITO-*`, crea y publica en GitHub sobre el commit de fusión en la rama **`develop`** el tag anotado correspondiente (`git tag -a <MVP-X|HITO-XX> -m "<resumen>" && git push origin <TAG>`).
+4. La promoción a **`main` (Producción)** se efectúa mediante PR dedicada `develop -> main` una vez superadas las validaciones de Preproducción (y al completar un `MVP-*` / `HITO-01..08`).
 
 ---
 
@@ -212,13 +213,13 @@ Al informar del cierre de cualquier Tarea Técnica (`TT-*`) o Historia de Usuari
    - 100% de escenarios positivos, borde y negativos de la Sección 14 de la `SPEC-*` en verde y cobertura de ramas lógicas `≥ 90%` en `business/logic/*Business`.
 6. **Evidencia 6 — Pruebas de Seguridad, Ámbitos, Multi-Tenancy y Catálogo `FFMMCC` (`QG-05`):**
    - Resultado `PASS` en sincronización 1:1 `ErrorCode <-> platform_catalog.error_catalog` (`PRU-03`), escenarios `PRU-SEG-01..10` aplicables (`PRU-07`), aislamiento multi-tenant `404` `300001` (`PRU-08`) y concurrencia GiST/bloqueo canónico (`PRU-09`).
-7. **Evidencia 7 — Estado Actualizado en Backlog y Matrices:**
-   - Transición registrada: `Approval = APPROVED` | `Definition = SPECIFIED` | `Execution = DONE`, con `0` regresiones en la suite acumulada.
+7. **Evidencia 7 — Estado Actualizado en Backlog y Matrices (y Tag en `develop` si cierra MVP/Hito):**
+   - Transición registrada: `Approval = APPROVED` | `Definition = SPECIFIED` | `Execution = DONE`, con `0` regresiones en la suite acumulada; si la entrega cierra un `MVP-*` o `HITO-*`, incluir el tag anotado creado y publicado en GitHub sobre `develop` (`p. ej. HITO-01`, `MVP-2`, `MVP-3.1`).
 ```
 
 ---
 
 ## 8. Versionado y Mantenimiento de la SKILL
 
-- **Versión actual:** `v1.0.0` (sincronizada con `RH-FLU-SDD-TDD-v1.0`, `RH-GUI-AGE-v1.0` y `RH-BACK-TEC-IMP-v1.0`).
+- **Versión actual:** `v1.2.0` (`2026-12-01` — añade obligatoriedad de publicar Git tag anotado en `develop` al cerrar un `MVP-*` o `HITO-*`, sincronizada con `RH-FLU-SDD-TDD-v1.0`, `RH-GUI-AGE-v1.0` y `RH-BACK-TEC-IMP-v1.0`).
 - **Regla de evolución (`DTD-015`):** Cualquier actualización aprobada sobre el `Flujo de Desarrollo SDD y TDD`, la `Guía de Preparación para Desarrollo con Agentes` o las SKILLs subordinadas (`resourcehub-sdd`, `resourcehub-tdd`, `xf-architecture`, `response-wrapper`) requiere actualizar sincronizadamente esta SKILL y su archivo [`references/context-packages-and-gates.md`](references/context-packages-and-gates.md).

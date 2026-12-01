@@ -4,6 +4,7 @@ import app.resourcehub.platform.business.structs.Organization;
 import app.resourcehub.platform.business.structs.OrganizationStatus;
 import app.resourcehub.platform.business.structs.PlatformBusinessException;
 import app.resourcehub.platform.repository.logic.local.OrganizationRepository;
+import app.resourcehub.platform.repository.logic.local.TenantConnectionRepository;
 import app.resourcehub.platform.repository.logic.local.TenantDatabaseAdminRepository;
 import app.resourcehub.platform.repository.structs.StoredOrganization;
 import app.resourcehub.shared.business.structs.ActorContext;
@@ -21,11 +22,12 @@ public class OrganizationBusiness {
 
     private final OrganizationRepository organizationRepository;
     private final TenantDatabaseAdminRepository tenantDbAdminRepository;
+    private final TenantConnectionRepository tenantConnectionRepository;
     private final PlatformAuditBusiness auditBusiness;
     private final Clock clock;
 
     public OrganizationBusiness(OrganizationRepository organizationRepository) {
-        this(organizationRepository, null, null, Clock.systemUTC());
+        this(organizationRepository, null, null, null, Clock.systemUTC());
     }
 
     public OrganizationBusiness(
@@ -34,11 +36,22 @@ public class OrganizationBusiness {
         PlatformAuditBusiness auditBusiness,
         Clock clock
     ) {
+        this(organizationRepository, tenantDbAdminRepository, null, auditBusiness, clock);
+    }
+
+    public OrganizationBusiness(
+        OrganizationRepository organizationRepository,
+        TenantDatabaseAdminRepository tenantDbAdminRepository,
+        TenantConnectionRepository tenantConnectionRepository,
+        PlatformAuditBusiness auditBusiness,
+        Clock clock
+    ) {
         if (organizationRepository == null) {
             throw new IllegalArgumentException("organizationRepository must not be null");
         }
         this.organizationRepository = organizationRepository;
         this.tenantDbAdminRepository = tenantDbAdminRepository;
+        this.tenantConnectionRepository = tenantConnectionRepository;
         this.auditBusiness = auditBusiness;
         this.clock = clock != null ? clock : Clock.systemUTC();
     }
@@ -91,6 +104,9 @@ public class OrganizationBusiness {
                 "Only ACTIVE organizations can be suspended"
             );
         }
+        if (tenantConnectionRepository != null) {
+            tenantConnectionRepository.evictTenantPool(organizationId);
+        }
         organizationRepository.updateStatus(organizationId, OrganizationStatus.SUSPENDED.name(), clock.instant());
         recordAudit(correlationId, actor.userId(), organizationId, "ORG_SUSPEND", "ACCEPTED", null);
         return mapStoredToDomain(organizationRepository.findById(organizationId).orElseThrow());
@@ -122,6 +138,9 @@ public class OrganizationBusiness {
                 ErrorCode.TRANSITION_NOT_ALLOWED,
                 "Organization is already ARCHIVED"
             );
+        }
+        if (tenantConnectionRepository != null) {
+            tenantConnectionRepository.evictTenantPool(organizationId);
         }
         if (tenantDbAdminRepository != null) {
             tenantDbAdminRepository.dropDatabaseIfExists(current.dbName());

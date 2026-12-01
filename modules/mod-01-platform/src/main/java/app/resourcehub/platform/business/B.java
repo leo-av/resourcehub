@@ -1,6 +1,7 @@
 package app.resourcehub.platform.business;
 
 import app.resourcehub.platform.business.logic.instance.ErrorCatalogBusiness;
+import app.resourcehub.platform.business.logic.instance.MultiTenantMigrationBusiness;
 import app.resourcehub.platform.business.logic.instance.OrgSettingsBusiness;
 import app.resourcehub.platform.business.logic.instance.OrganizationBusiness;
 import app.resourcehub.platform.business.logic.instance.PlatformAuditBusiness;
@@ -20,6 +21,7 @@ public final class B {
     private static PlatformAuditBusiness platformAuditBusiness;
     private static PlatformAuthBusiness platformAuthBusiness;
     private static ProvisioningBusiness provisioningBusiness;
+    private static MultiTenantMigrationBusiness multiTenantMigrationBusiness;
 
     private B() {
         throw new UnsupportedOperationException("Static XF business injector");
@@ -39,6 +41,7 @@ public final class B {
         organizationBusiness = new OrganizationBusiness(
             R.organization(),
             R.tenantDbAdmin(),
+            R.tenantConnection(),
             platformAuditBusiness,
             effectiveClock
         );
@@ -52,6 +55,12 @@ public final class B {
             platformAuditBusiness,
             initialAdminCreator,
             stepFailureHook,
+            effectiveClock
+        );
+        multiTenantMigrationBusiness = new MultiTenantMigrationBusiness(
+            R.organization(),
+            R.tenantDbAdmin(),
+            platformAuditBusiness,
             effectiveClock
         );
     }
@@ -98,6 +107,13 @@ public final class B {
         return provisioningBusiness;
     }
 
+    public static MultiTenantMigrationBusiness multiTenantMigration() {
+        if (multiTenantMigrationBusiness == null) {
+            throw new IllegalStateException("B.init() has not been called");
+        }
+        return multiTenantMigrationBusiness;
+    }
+
     public static void terminate() {
         organizationBusiness = null;
         errorCatalogBusiness = null;
@@ -105,5 +121,6 @@ public final class B {
         platformAuditBusiness = null;
         platformAuthBusiness = null;
         provisioningBusiness = null;
+        multiTenantMigrationBusiness = null;
     }
 }

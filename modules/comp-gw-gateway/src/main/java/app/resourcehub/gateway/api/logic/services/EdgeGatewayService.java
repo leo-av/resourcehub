@@ -38,12 +38,22 @@ public class EdgeGatewayService {
     ) {
         GatewaySanitizedRequest sanitized = B.hostRouting().sanitizeInboundRequest(request);
         try {
-            B.scopeEnforcement().enforce(sanitized, resolvedActor, expectedOrganizationId);
+            UUID targetOrgId = expectedOrganizationId;
+            if (targetOrgId == null
+                && B.hostRouting().isHostResolutionConfigured()
+                && !B.hostRouting().isPlatformHost(sanitized.host())) {
+                targetOrgId = B.hostRouting().resolveTenantHost(sanitized.host()).organizationId();
+            }
+            B.scopeEnforcement().enforce(sanitized, resolvedActor, targetOrgId);
             return Optional.empty();
         } catch (SharedDomainException ex) {
             TranslatedError translated = B.errorTranslation().translate(ex.getErrorCode(), List.of());
             return Optional.of(toGatewayResponse(sanitized.requestId(), translated));
         }
+    }
+
+    public Optional<GatewayResponse<Void>> enforcePerimeter(GatewayRequest request) {
+        return enforcePerimeter(request, null, null);
     }
 
     public <T> GatewayResponse<?> enforceAndDispatch(
