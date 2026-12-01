@@ -547,7 +547,9 @@ class Hito01CertificationPostgresIT {
              PreparedStatement ps = c.prepareStatement("""
                  SELECT count(*)
                  FROM reservations.reservation_line
-                 WHERE resource_id = ? AND status = 'ACTIVE' AND slot_range && tstzrange(?, ?, '[)')
+                 WHERE resource_id = ?
+                   AND status = 'ACTIVE'
+                   AND tstzrange(start_at, end_at, '[)') && tstzrange(?, ?, '[)')
                  """)) {
             ps.setObject(1, resourceId);
             ps.setObject(2, start.atOffset(ZoneOffset.UTC));
