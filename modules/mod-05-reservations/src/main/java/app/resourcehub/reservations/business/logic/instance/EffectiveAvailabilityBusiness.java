@@ -2,7 +2,9 @@ package app.resourcehub.reservations.business.logic.instance;
 
 import app.resourcehub.availability.business.logic.instance.AvailabilityRulesBusiness;
 import app.resourcehub.reservations.business.structs.EffectiveAvailability;
+import app.resourcehub.reservations.business.structs.EffectiveAvailability.CapacityWindow;
 import app.resourcehub.reservations.business.structs.ReservationsBusinessException;
+import app.resourcehub.reservations.business.utils.ReservationCapacityUtils;
 import app.resourcehub.reservations.repository.logic.local.ReservationRepository;
 import app.resourcehub.reservations.repository.structs.StoredReservationLine;
 import app.resourcehub.resources.business.structs.CatalogResource;
@@ -11,7 +13,6 @@ import app.resourcehub.shared.business.structs.ErrorCode;
 import app.resourcehub.shared.business.structs.OrganizationContext;
 import app.resourcehub.shared.business.structs.TimeInterval;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
@@ -90,18 +91,18 @@ public class EffectiveAvailabilityBusiness {
             );
         }
 
-        // Nivel 5 de D-5: sustraccion de lineas de reserva ACTIVE en intervalo semiabierto [startAt, endAt)
+        // Nivel 5 de D-5: sustraccion / ocupacion por capacidad en intervalo semiabierto [startAt, endAt)
         List<StoredReservationLine> activeLines = reservationRepository.findActiveLinesOverlapping(
             resourceId,
             range.startAt(),
             range.endAt()
         );
-        for (StoredReservationLine line : activeLines) {
-            openWindows = subtractInterval(openWindows, new TimeInterval(line.startAt(), line.endAt()));
-            if (openWindows.isEmpty()) {
-                break;
-            }
-        }
+        List<CapacityWindow> capacityWindows = ReservationCapacityUtils.buildCapacityWindows(
+            openWindows,
+            activeLines,
+            resource.capacity()
+        );
+        List<TimeInterval> availableIntervals = ReservationCapacityUtils.toAvailableIntervals(capacityWindows);
 
         return new EffectiveAvailability(
             resource.id(),
@@ -109,24 +110,41 @@ public class EffectiveAvailabilityBusiness {
             resource.capacity(),
             range.startAt(),
             range.endAt(),
-            openWindows
+            availableIntervals,
+            capacityWindows
         );
     }
 
-    private static List<TimeInterval> subtractInterval(List<TimeInterval> windows, TimeInterval occupied) {
-        List<TimeInterval> remaining = new ArrayList<>();
-        for (TimeInterval window : windows) {
-            if (!window.overlaps(occupied)) {
-                remaining.add(window);
-                continue;
-            }
-            if (window.startAt().isBefore(occupied.startAt())) {
-                remaining.add(new TimeInterval(window.startAt(), occupied.startAt()));
-            }
-            if (occupied.endAt().isBefore(window.endAt())) {
-                remaining.add(new TimeInterval(occupied.endAt(), window.endAt()));
-            }
+    public int calculateRemainingCapacity(
+        UUID resourceId,
+        TimeInterval slot,
+        OrganizationContext orgContext
+    ) {
+        if (resourceId == null || slot == null || orgContext == null) {
+            throw new ReservationsBusinessException(
+                ErrorCode.VALIDATION_FAILED,
+                "resourceId, slot and orgContext must not be null"
+            );
         }
-        return remaining;
+        CatalogResource resource = resourceLookup.apply(resourceId);
+        if (resource.status() != ResourceStatus.AVAILABLE) {
+            return 0;
+        }
+        List<TimeInterval> openWindows = rulesBusinessSupplier.get()
+            .evaluateOpenWindows(resourceId, slot, orgContext);
+        if (!ReservationCapacityUtils.coversInterval(openWindows, slot)) {
+            return 0;
+        }
+        List<StoredReservationLine> activeLines = reservationRepository.findActiveLinesOverlapping(
+            resourceId,
+            slot.startAt(),
+            slot.endAt()
+        );
+        int peakOccupied = ReservationCapacityUtils.peakOccupiedUnits(
+            activeLines,
+            slot.startAt(),
+            slot.endAt()
+        );
+        return Math.max(resource.capacity() - peakOccupied, 0);
     }
 }

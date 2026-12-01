@@ -14,6 +14,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -82,18 +83,26 @@ public class ReservationRepository extends PostgresRepository {
         StoredReservation header,
         List<StoredReservationLine> lines
     ) {
+        return insertAggregateWithCanonicalLocks(canonicalResourceRoots, header, lines, Map.of());
+    }
+
+    public StoredReservationAggregate insertAggregateWithCanonicalLocks(
+        List<UUID> canonicalResourceRoots,
+        StoredReservation header,
+        List<StoredReservationLine> lines,
+        Map<UUID, Integer> capacityByResourceId
+    ) {
         if (header == null || lines == null || lines.isEmpty()) {
             throw new ReservationsRepositoryException("Reservation aggregate requires header and at least one line");
         }
         List<UUID> sortedLockKeys = canonicalLockOrder(canonicalResourceRoots);
         String advisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))";
         String overlapSql = """
-            SELECT 1
+            SELECT start_at, end_at, requested_units
             FROM reservations.reservation_line
             WHERE resource_id = ?
               AND status = 'ACTIVE'
               AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
-            LIMIT 1
             """;
         String insertHeaderSql = "INSERT INTO reservations.reservation (" + HEADER_COLUMNS
             + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
@@ -113,17 +122,63 @@ public class ReservationRepository extends PostgresRepository {
                 try (PreparedStatement psOverlap = conn.prepareStatement(overlapSql)) {
                     for (int i = 0; i < lines.size(); i++) {
                         StoredReservationLine line = lines.get(i);
+                        List<Instant> starts = new ArrayList<>();
+                        List<Instant> ends = new ArrayList<>();
+                        List<Integer> units = new ArrayList<>();
                         psOverlap.setObject(1, line.resourceId());
                         psOverlap.setTimestamp(2, Timestamp.from(line.startAt()));
                         psOverlap.setTimestamp(3, Timestamp.from(line.endAt()));
                         try (ResultSet rs = psOverlap.executeQuery()) {
-                            if (rs.next()) {
+                            while (rs.next()) {
+                                starts.add(rs.getTimestamp("start_at").toInstant());
+                                ends.add(rs.getTimestamp("end_at").toInstant());
+                                units.add(rs.getInt("requested_units"));
+                            }
+                        }
+                        for (int j = 0; j < i; j++) {
+                            StoredReservationLine prior = lines.get(j);
+                            if (prior.resourceId().equals(line.resourceId())
+                                && prior.startAt().isBefore(line.endAt())
+                                && line.startAt().isBefore(prior.endAt())) {
+                                starts.add(prior.startAt());
+                                ends.add(prior.endAt());
+                                units.add(prior.requestedUnits());
+                            }
+                        }
+                        Integer capacity = capacityByResourceId == null
+                            ? null
+                            : capacityByResourceId.get(line.resourceId());
+                        if (capacity == null || capacity <= 1) {
+                            if (capacity != null && line.requestedUnits() > capacity) {
+                                conn.rollback();
+                                throw new ReservationsRepositoryException(
+                                    "Requested units exceed resource capacity under canonical lock on line " + i,
+                                    null,
+                                    null,
+                                    i,
+                                    true
+                                );
+                            }
+                            if (!starts.isEmpty()) {
                                 conn.rollback();
                                 throw new ReservationsRepositoryException(
                                     "Concurrent booking conflict detected under canonical lock on line " + i,
                                     null,
                                     "23P01",
-                                    i
+                                    i,
+                                    false
+                                );
+                            }
+                        } else {
+                            int peak = peakOccupancyUnits(starts, ends, units, line.startAt(), line.endAt());
+                            if (peak + line.requestedUnits() > capacity) {
+                                conn.rollback();
+                                throw new ReservationsRepositoryException(
+                                    "Concurrent booking capacity exceeded under canonical lock on line " + i,
+                                    null,
+                                    null,
+                                    i,
+                                    true
                                 );
                             }
                         }
@@ -148,6 +203,85 @@ public class ReservationRepository extends PostgresRepository {
                 conn.setAutoCommit(previousAutoCommit);
             }
         }, "ReservationRepository.insertAggregateWithCanonicalLocks");
+    }
+
+    public int findMaxCommittedFutureUnits(UUID resourceId, Instant fromInclusive) {
+        if (resourceId == null || fromInclusive == null) {
+            throw new ReservationsRepositoryException("resourceId and fromInclusive must not be null");
+        }
+        String sql = """
+            SELECT rl.start_at, rl.end_at, rl.requested_units
+            FROM reservations.reservation_line rl
+            JOIN reservations.reservation r ON r.id = rl.reservation_id
+            WHERE rl.resource_id = ?
+              AND rl.status = 'ACTIVE'
+              AND r.status IN ('PENDING', 'CONFIRMED')
+              AND rl.end_at > ?::timestamptz
+            """;
+        return executeWithConnection(conn -> {
+            List<Instant> starts = new ArrayList<>();
+            List<Instant> ends = new ArrayList<>();
+            List<Integer> units = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setObject(1, resourceId);
+                ps.setTimestamp(2, Timestamp.from(fromInclusive));
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        starts.add(rs.getTimestamp("start_at").toInstant());
+                        ends.add(rs.getTimestamp("end_at").toInstant());
+                        units.add(rs.getInt("requested_units"));
+                    }
+                }
+            }
+            return peakOccupancyUnits(starts, ends, units, fromInclusive, null);
+        }, "ReservationRepository.findMaxCommittedFutureUnits");
+    }
+
+    private static int peakOccupancyUnits(
+        List<Instant> starts,
+        List<Instant> ends,
+        List<Integer> units,
+        Instant windowStart,
+        Instant windowEnd
+    ) {
+        int count = starts == null ? 0 : starts.size();
+        if (count == 0) {
+            return 0;
+        }
+        List<Instant> eventTimes = new ArrayList<>(count * 2);
+        List<Integer> eventDeltas = new ArrayList<>(count * 2);
+        for (int i = 0; i < count; i++) {
+            Instant start = starts.get(i).isBefore(windowStart) ? windowStart : starts.get(i);
+            Instant end = windowEnd != null && ends.get(i).isAfter(windowEnd) ? windowEnd : ends.get(i);
+            int delta = units.get(i);
+            if (start.isBefore(end)) {
+                eventTimes.add(start);
+                eventDeltas.add(delta);
+                eventTimes.add(end);
+                eventDeltas.add(-delta);
+            }
+        }
+        if (eventTimes.isEmpty()) {
+            return 0;
+        }
+        Integer[] order = new Integer[eventTimes.size()];
+        for (int i = 0; i < order.length; i++) {
+            order[i] = i;
+        }
+        java.util.Arrays.sort(
+            order,
+            Comparator.comparing((Integer idx) -> eventTimes.get(idx))
+                .thenComparingInt(idx -> eventDeltas.get(idx))
+        );
+        int running = 0;
+        int peak = 0;
+        for (Integer idx : order) {
+            running += eventDeltas.get(idx);
+            if (running > peak) {
+                peak = running;
+            }
+        }
+        return peak;
     }
 
     public static List<UUID> canonicalLockOrder(List<UUID> lockKeys) {
@@ -415,19 +549,36 @@ public class ReservationRepository extends PostgresRepository {
         Instant updatedAt,
         List<StoredReservationLine> replacementLines
     ) {
+        return modifyAggregateWithCanonicalLocks(
+            canonicalResourceRoots,
+            reservationId,
+            expectedVersion,
+            updatedAt,
+            replacementLines,
+            Map.of()
+        );
+    }
+
+    public Optional<StoredReservationAggregate> modifyAggregateWithCanonicalLocks(
+        List<UUID> canonicalResourceRoots,
+        UUID reservationId,
+        int expectedVersion,
+        Instant updatedAt,
+        List<StoredReservationLine> replacementLines,
+        Map<UUID, Integer> capacityByResourceId
+    ) {
         if (reservationId == null || replacementLines == null || replacementLines.isEmpty()) {
             throw new ReservationsRepositoryException("reservationId and replacementLines must not be null or empty");
         }
         List<UUID> sortedLockKeys = canonicalLockOrder(canonicalResourceRoots);
         String advisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))";
         String overlapSql = """
-            SELECT 1
+            SELECT start_at, end_at, requested_units
             FROM reservations.reservation_line
             WHERE resource_id = ?
               AND status = 'ACTIVE'
               AND reservation_id <> ?
               AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
-            LIMIT 1
             """;
         String updateHeaderSql = """
             UPDATE reservations.reservation
@@ -467,19 +618,66 @@ public class ReservationRepository extends PostgresRepository {
                 try (PreparedStatement psOverlap = conn.prepareStatement(overlapSql)) {
                     for (int i = 0; i < replacementLines.size(); i++) {
                         StoredReservationLine line = replacementLines.get(i);
+                        List<Instant> starts = new ArrayList<>();
+                        List<Instant> ends = new ArrayList<>();
+                        List<Integer> units = new ArrayList<>();
                         psOverlap.setObject(1, line.resourceId());
                         psOverlap.setObject(2, reservationId);
                         psOverlap.setTimestamp(3, Timestamp.from(line.startAt()));
                         psOverlap.setTimestamp(4, Timestamp.from(line.endAt()));
                         try (ResultSet rs = psOverlap.executeQuery()) {
-                            if (rs.next()) {
+                            while (rs.next()) {
+                                starts.add(rs.getTimestamp("start_at").toInstant());
+                                ends.add(rs.getTimestamp("end_at").toInstant());
+                                units.add(rs.getInt("requested_units"));
+                            }
+                        }
+                        for (int j = 0; j < i; j++) {
+                            StoredReservationLine prior = replacementLines.get(j);
+                            if (prior.resourceId().equals(line.resourceId())
+                                && prior.startAt().isBefore(line.endAt())
+                                && line.startAt().isBefore(prior.endAt())) {
+                                starts.add(prior.startAt());
+                                ends.add(prior.endAt());
+                                units.add(prior.requestedUnits());
+                            }
+                        }
+                        Integer capacity = capacityByResourceId == null
+                            ? null
+                            : capacityByResourceId.get(line.resourceId());
+                        if (capacity == null || capacity <= 1) {
+                            if (capacity != null && line.requestedUnits() > capacity) {
+                                conn.rollback();
+                                throw new ReservationsRepositoryException(
+                                    "Requested units exceed capacity during modification on line " + i,
+                                    null,
+                                    null,
+                                    i,
+                                    true
+                                );
+                            }
+                            if (!starts.isEmpty()) {
                                 conn.rollback();
                                 throw new ReservationsRepositoryException(
                                     "Concurrent booking conflict detected under canonical lock during modification"
                                         + " on line " + i,
                                     null,
                                     "23P01",
-                                    i
+                                    i,
+                                    false
+                                );
+                            }
+                        } else {
+                            int peak = peakOccupancyUnits(starts, ends, units, line.startAt(), line.endAt());
+                            if (peak + line.requestedUnits() > capacity) {
+                                conn.rollback();
+                                throw new ReservationsRepositoryException(
+                                    "Concurrent capacity exceeded under canonical lock during modification"
+                                        + " on line " + i,
+                                    null,
+                                    null,
+                                    i,
+                                    true
                                 );
                             }
                         }

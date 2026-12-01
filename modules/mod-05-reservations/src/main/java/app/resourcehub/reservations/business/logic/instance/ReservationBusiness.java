@@ -19,6 +19,7 @@ import app.resourcehub.reservations.business.structs.ReservationPage;
 import app.resourcehub.reservations.business.structs.ReservationStatus;
 import app.resourcehub.reservations.business.structs.ReservationsBusinessException;
 import app.resourcehub.reservations.business.structs.SessionCancelledNotification;
+import app.resourcehub.reservations.business.utils.ReservationCapacityUtils;
 import app.resourcehub.reservations.repository.logic.local.ReservationRepository;
 import app.resourcehub.reservations.repository.structs.ReservationsRepositoryException;
 import app.resourcehub.reservations.repository.structs.StoredCancelledTransition;
@@ -392,6 +393,7 @@ public class ReservationBusiness {
         UUID reservationId = UuidV7Utils.generate();
         List<StoredReservationLine> builtLines = new ArrayList<>(requests.size());
         List<UUID> canonicalRootKeys = new ArrayList<>(requests.size());
+        Map<UUID, Integer> capacityByResourceId = new LinkedHashMap<>();
         validateAndBuildCompositeLines(
             actor,
             requests,
@@ -400,7 +402,8 @@ public class ReservationBusiness {
             null,
             orgContext,
             builtLines,
-            canonicalRootKeys
+            canonicalRootKeys,
+            capacityByResourceId
         );
 
         Instant now = clock.instant();
@@ -432,9 +435,24 @@ public class ReservationBusiness {
             persisted = reservationRepository.insertAggregateWithCanonicalLocks(
                 canonicalRootKeys,
                 header,
-                builtLines
+                builtLines,
+                capacityByResourceId
             );
         } catch (ReservationsRepositoryException ex) {
+            if (ex.isCapacityExceeded()) {
+                List<ReservationLineError> capacityError = reportLineErrors && ex.getConflictLineIndex() != null
+                    ? List.of(new ReservationLineError(
+                        ex.getConflictLineIndex(),
+                        ErrorCode.BOOKING_CAPACITY_EXCEEDED,
+                        "Requested units exceed remaining resource capacity"
+                    ))
+                    : List.of();
+                throw new ReservationsBusinessException(
+                    ErrorCode.BOOKING_CAPACITY_EXCEEDED,
+                    "Requested units exceed remaining resource capacity",
+                    capacityError
+                );
+            }
             if ("23P01".equals(ex.getSqlState())) {
                 List<ReservationLineError> conflictLine = reportLineErrors && ex.getConflictLineIndex() != null
                     ? List.of(new ReservationLineError(
@@ -549,6 +567,7 @@ public class ReservationBusiness {
         boolean reportLineErrors = !command.lines().isEmpty();
         List<StoredReservationLine> replacementLines = new ArrayList<>(command.effectiveLines().size());
         List<UUID> combinedRoots = new ArrayList<>(command.effectiveLines().size());
+        Map<UUID, Integer> capacityByResourceId = new LinkedHashMap<>();
         validateAndBuildCompositeLines(
             actor,
             command.effectiveLines(),
@@ -557,7 +576,8 @@ public class ReservationBusiness {
             reservationId,
             orgContext,
             replacementLines,
-            combinedRoots
+            combinedRoots,
+            capacityByResourceId
         );
 
         for (StoredReservationLine existingLine : existing.lines()) {
@@ -570,13 +590,28 @@ public class ReservationBusiness {
                 reservationId,
                 existing.reservation().version(),
                 clock.instant(),
-                replacementLines
+                replacementLines,
+                capacityByResourceId
             ).orElseThrow(() -> new ReservationsBusinessException(
                 ErrorCode.TRANSITION_NOT_ALLOWED,
                 "Concurrent modification detected on reservation version"
             ));
             return mapToDomain(updated);
         } catch (ReservationsRepositoryException ex) {
+            if (ex.isCapacityExceeded()) {
+                List<ReservationLineError> capacityError = reportLineErrors && ex.getConflictLineIndex() != null
+                    ? List.of(new ReservationLineError(
+                        ex.getConflictLineIndex(),
+                        ErrorCode.BOOKING_CAPACITY_EXCEEDED,
+                        "Requested units exceed remaining resource capacity"
+                    ))
+                    : List.of();
+                throw new ReservationsBusinessException(
+                    ErrorCode.BOOKING_CAPACITY_EXCEEDED,
+                    "Requested units exceed remaining resource capacity",
+                    capacityError
+                );
+            }
             if ("23P01".equals(ex.getSqlState())) {
                 List<ReservationLineError> conflictLine = reportLineErrors && ex.getConflictLineIndex() != null
                     ? List.of(new ReservationLineError(
@@ -901,7 +936,8 @@ public class ReservationBusiness {
         UUID excludeOverlapReservationId,
         OrganizationContext orgContext,
         List<StoredReservationLine> outLines,
-        List<UUID> outRootKeys
+        List<UUID> outRootKeys,
+        Map<UUID, Integer> outCapacityByResourceId
     ) {
         List<ReservationLineError> errors = new ArrayList<>();
 
@@ -916,11 +952,11 @@ public class ReservationBusiness {
                 continue;
             }
             int units = req.requestedUnits() == null ? 1 : req.requestedUnits();
-            if (units != 1) {
+            if (units < 1) {
                 errors.add(new ReservationLineError(
                     i,
                     ErrorCode.VALIDATION_FAILED,
-                    "Reservation currently supports requestedUnits = 1"
+                    "requestedUnits must be at least 1"
                 ));
                 continue;
             }
@@ -930,40 +966,69 @@ public class ReservationBusiness {
                 assertResourceNatureAllowed(actor, resource.id());
                 validateSlotBookable(resource, slot, orgContext);
 
-                boolean intraConflict = false;
+                if (units > resource.capacity()) {
+                    errors.add(new ReservationLineError(
+                        i,
+                        ErrorCode.BOOKING_CAPACITY_EXCEEDED,
+                        "Requested units exceed resource capacity"
+                    ));
+                    continue;
+                }
+
+                List<StoredReservationLine> priorOverlaps = new ArrayList<>();
                 for (StoredReservationLine prior : outLines) {
                     if (prior.resourceId().equals(resource.id())
                         && prior.startAt().isBefore(slot.endAt())
                         && slot.startAt().isBefore(prior.endAt())) {
-                        errors.add(new ReservationLineError(
-                            i,
-                            ErrorCode.BOOKING_CONFLICT,
-                            "Line conflicts with another line in the same reservation"
-                        ));
-                        intraConflict = true;
-                        break;
+                        priorOverlaps.add(prior);
                     }
                 }
-                if (intraConflict) {
+                if (resource.capacity() == 1 && !priorOverlaps.isEmpty()) {
+                    errors.add(new ReservationLineError(
+                        i,
+                        ErrorCode.BOOKING_CONFLICT,
+                        "Line conflicts with another line in the same reservation"
+                    ));
                     continue;
                 }
 
-                List<StoredReservationLine> conflicts = excludeOverlapReservationId == null
+                List<StoredReservationLine> dbOverlaps = excludeOverlapReservationId == null
                     ? reservationRepository.findActiveLinesOverlapping(
                         resource.id(), slot.startAt(), slot.endAt()
                     )
                     : reservationRepository.findActiveLinesOverlappingExcludingReservation(
                         resource.id(), slot.startAt(), slot.endAt(), excludeOverlapReservationId
                     );
-                if (!conflicts.isEmpty()) {
-                    errors.add(new ReservationLineError(
-                        i,
-                        ErrorCode.BOOKING_CONFLICT,
-                        "Requested interval conflicts with an existing active reservation"
-                    ));
-                    continue;
+                if (resource.capacity() == 1) {
+                    if (!dbOverlaps.isEmpty()) {
+                        errors.add(new ReservationLineError(
+                            i,
+                            ErrorCode.BOOKING_CONFLICT,
+                            "Requested interval conflicts with an existing active reservation"
+                        ));
+                        continue;
+                    }
+                } else {
+                    List<StoredReservationLine> combinedOverlaps = new ArrayList<>(
+                        dbOverlaps.size() + priorOverlaps.size()
+                    );
+                    combinedOverlaps.addAll(dbOverlaps);
+                    combinedOverlaps.addAll(priorOverlaps);
+                    int peak = ReservationCapacityUtils.peakOccupiedUnits(
+                        combinedOverlaps, slot.startAt(), slot.endAt()
+                    );
+                    if (peak + units > resource.capacity()) {
+                        errors.add(new ReservationLineError(
+                            i,
+                            ErrorCode.BOOKING_CAPACITY_EXCEEDED,
+                            "Requested units exceed remaining resource capacity"
+                        ));
+                        continue;
+                    }
                 }
 
+                boolean exclusive = resource.capacity() == 1;
+                outCapacityByResourceId.put(resource.id(), resource.capacity());
                 outRootKeys.add(resource.rootId());
                 outLines.add(new StoredReservationLine(
                     UuidV7Utils.generate(),
@@ -973,8 +1038,8 @@ public class ReservationBusiness {
                     resource.rootId(),
                     slot.startAt(),
                     slot.endAt(),
-                    1,
-                    true,
+                    units,
+                    exclusive,
                     LINE_STATUS_ACTIVE,
                     0L,
                     DEFAULT_CURRENCY

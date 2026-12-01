@@ -421,7 +421,16 @@ class ReservationsBusinessTest {
             .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
             .isEqualTo(ErrorCode.NO_PERMISSION);
 
-        // requestedUnits != 1 -> VALIDATION_FAILED
+        // requestedUnits < 1 -> VALIDATION_FAILED; requestedUnits > capacity (cap=1) -> BOOKING_CAPACITY_EXCEEDED
+        assertThatThrownBy(() -> reservationBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(RESOURCE_ID, tStart, tEnd, 0, null),
+            MADRID_ORG
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
         assertThatThrownBy(() -> reservationBusiness.createReservation(
             CLIENT_USER_1,
             new CreateReservationCommand(RESOURCE_ID, tStart, tEnd, 2, null),
@@ -429,7 +438,7 @@ class ReservationsBusinessTest {
         ))
             .isInstanceOf(ReservationsBusinessException.class)
             .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
-            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+            .isEqualTo(ErrorCode.BOOKING_CAPACITY_EXCEEDED);
 
         // Recurso DISABLED -> CATALOG_RESOURCE_NOT_BOOKABLE (500301)
         assertThatThrownBy(() -> reservationBusiness.createReservation(
@@ -1150,13 +1159,23 @@ class ReservationsBusinessTest {
 
         assertThatThrownBy(() -> consoleBusiness.createAssistedReservation(
             CONSOLE_MANAGER,
+            new CreateReservationCommand(spaceResId, s2, e2, 0, CLIENT_USER_2.userId()),
+            MADRID_ORG,
+            "c-zero-units"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> consoleBusiness.createAssistedReservation(
+            CONSOLE_MANAGER,
             new CreateReservationCommand(spaceResId, s2, e2, 2, CLIENT_USER_2.userId()),
             MADRID_ORG,
             "c-bad-units"
         ))
             .isInstanceOf(ReservationsBusinessException.class)
             .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
-            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+            .isEqualTo(ErrorCode.BOOKING_CAPACITY_EXCEEDED);
 
         // Permisos y paginacion de listConsoleReservations
         assertThatThrownBy(() -> consoleBusiness.listConsoleReservations(CLIENT_USER_1, null, 1, 10))
@@ -1563,7 +1582,146 @@ class ReservationsBusinessTest {
             .isEqualTo(ErrorCode.SCOPE_VIOLATION);
     }
 
+    @Test
+    @DisplayName("TT-045 [PRU-01 / RN-CAT-003]: capacidad multiple, ocupacion acumulada y ventanas restantes")
+    void tt045MultipleCapacityAndRemainingWindows() {
+        UUID coworkingId = UUID.fromString("01936b00-0000-7000-8000-000000000099");
+        catalog.put(coworkingId, sampleResource(coworkingId, ResourceStatus.AVAILABLE, 10));
+
+        // Horario semanal lunes 2026-11-30 09:00..15:00 CET
+        scheduleBusiness.replaceWeeklySchedules(
+            coworkingId,
+            List.of(new WeeklyScheduleEntry(
+                1,
+                LocalTime.of(9, 0),
+                LocalTime.of(15, 0),
+                null,
+                null
+            ))
+        );
+
+        Instant s10 = Instant.parse("2026-11-30T09:00:00Z"); // 10:00 CET
+        Instant e12 = Instant.parse("2026-11-30T11:00:00Z"); // 12:00 CET
+        Instant s1030 = Instant.parse("2026-11-30T09:30:00Z"); // 10:30 CET
+        Instant e1130 = Instant.parse("2026-11-30T10:30:00Z"); // 11:30 CET
+        Instant e13 = Instant.parse("2026-11-30T12:00:00Z"); // 13:00 CET
+        Instant dayStart = Instant.parse("2026-11-30T08:00:00Z"); // 09:00 CET
+        Instant dayEnd = Instant.parse("2026-11-30T14:00:00Z"); // 15:00 CET
+
+        // Reserva 1: 6 plazas [10:00, 12:00) -> CONFIRMED, is_exclusive=false
+        Reservation first = reservationBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(coworkingId, s10, e12, 6, null),
+            MADRID_ORG
+        );
+        assertThat(first.status()).isEqualTo(ReservationStatus.CONFIRMED);
+        assertThat(first.lines()).hasSize(1);
+        assertThat(first.lines().get(0).requestedUnits()).isEqualTo(6);
+        assertThat(first.lines().get(0).exclusive()).isFalse();
+
+        // Disponibilidad efectiva mantiene ventana abierta con remainingCapacity = 4 en [10:00, 12:00)
+        assertThat(availabilityBusiness.calculateRemainingCapacity(
+            coworkingId, new TimeInterval(s10, e12), MADRID_ORG
+        )).isEqualTo(4);
+        EffectiveAvailability availAfterFirst = availabilityBusiness.calculate(
+            coworkingId, new TimeInterval(dayStart, dayEnd), MADRID_ORG
+        );
+        assertThat(availAfterFirst.capacity()).isEqualTo(10);
+        assertThat(availAfterFirst.availableWindows())
+            .containsExactly(new TimeInterval(dayStart, dayEnd));
+        assertThat(availAfterFirst.availableCapacityWindows()).containsExactly(
+            new EffectiveAvailability.CapacityWindow(dayStart, s10, 10),
+            new EffectiveAvailability.CapacityWindow(s10, e12, 4),
+            new EffectiveAvailability.CapacityWindow(e12, dayEnd, 10)
+        );
+
+        // Reserva 2: 4 plazas [10:30, 11:30) -> CONFIRMED (pico = 6 + 4 = 10)
+        Reservation second = reservationBusiness.createReservation(
+            CLIENT_USER_2,
+            new CreateReservationCommand(coworkingId, s1030, e1130, 4, null),
+            MADRID_ORG
+        );
+        assertThat(second.lines().get(0).requestedUnits()).isEqualTo(4);
+        assertThat(availabilityBusiness.calculateRemainingCapacity(
+            coworkingId, new TimeInterval(s1030, e1130), MADRID_ORG
+        )).isZero();
+        assertThat(availabilityBusiness.calculateRemainingCapacity(
+            coworkingId, new TimeInterval(s10, e12), MADRID_ORG
+        )).isZero();
+        assertThat(availabilityBusiness.calculateRemainingCapacity(
+            coworkingId, new TimeInterval(s10, s1030), MADRID_ORG
+        )).isEqualTo(4);
+
+        // Tramo saturado [10:30, 11:30) desaparece de availableWindows y de availableCapacityWindows
+        EffectiveAvailability availAfterSecond = availabilityBusiness.calculate(
+            coworkingId, new TimeInterval(dayStart, dayEnd), MADRID_ORG
+        );
+        assertThat(availAfterSecond.availableWindows()).containsExactly(
+            new TimeInterval(dayStart, s1030),
+            new TimeInterval(e1130, dayEnd)
+        );
+        assertThat(availAfterSecond.availableCapacityWindows()).containsExactly(
+            new EffectiveAvailability.CapacityWindow(dayStart, s10, 10),
+            new EffectiveAvailability.CapacityWindow(s10, s1030, 4),
+            new EffectiveAvailability.CapacityWindow(e1130, e12, 4),
+            new EffectiveAvailability.CapacityWindow(e12, dayEnd, 10)
+        );
+
+        // Reserva 3: +1 plaza en [10:30, 11:30) -> BOOKING_CAPACITY_EXCEEDED (400502)
+        assertThatThrownBy(() -> reservationBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(coworkingId, s1030, e1130, 1, null),
+            MADRID_ORG
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.BOOKING_CAPACITY_EXCEEDED);
+
+        // Reserva adyacente [12:00, 13:00) por 10 plazas -> CONFIRMED (semiabierto [s, e))
+        Reservation adjacent = reservationBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(coworkingId, e12, e13, 10, null),
+            MADRID_ORG
+        );
+        assertThat(adjacent.status()).isEqualTo(ReservationStatus.CONFIRMED);
+
+        // Modificar Reserva 2 de 4 a 5 plazas -> excede capacidad (6 + 5 = 11 > 10) -> BOOKING_CAPACITY_EXCEEDED
+        assertThatThrownBy(() -> reservationBusiness.modifyReservation(
+            CLIENT_USER_2,
+            second.id(),
+            new ModifyReservationCommand(List.of(
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(coworkingId, s1030, e1130, 5)
+            )),
+            MADRID_ORG,
+            "corr-mod-exceed"
+        ))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.BOOKING_CAPACITY_EXCEEDED);
+
+        // Modificar Reserva 2 de 4 a 3 plazas -> CONFIRMED, libera 1 plaza en [10:30, 11:30)
+        Reservation reduced = reservationBusiness.modifyReservation(
+            CLIENT_USER_2,
+            second.id(),
+            new ModifyReservationCommand(List.of(
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(coworkingId, s1030, e1130, 3)
+            )),
+            MADRID_ORG,
+            "corr-mod-reduce"
+        );
+        assertThat(reduced.lines().get(0).requestedUnits()).isEqualTo(3);
+        assertThat(availabilityBusiness.calculateRemainingCapacity(
+            coworkingId, new TimeInterval(s1030, e1130), MADRID_ORG
+        )).isEqualTo(1);
+        assertThat(reservationRepository.findMaxCommittedFutureUnits(coworkingId, dayStart)).isEqualTo(10);
+        assertThat(reservationRepository.findMaxCommittedFutureUnits(coworkingId, e13)).isZero();
+    }
+
     private static CatalogResource sampleResource(UUID id, ResourceStatus status) {
+        return sampleResource(id, status, 1);
+    }
+
+    private static CatalogResource sampleResource(UUID id, ResourceStatus status, int capacity) {
         return new CatalogResource(
             id,
             TYPE_ID,
@@ -1571,7 +1729,7 @@ class ReservationsBusinessTest {
             "Sala Demo",
             null,
             status,
-            1,
+            capacity,
             false,
             false,
             null,
@@ -1649,6 +1807,45 @@ class ReservationsBusinessTest {
                 throw new ReservationsRepositoryException("Forced failure", null, forcedSqlStateOnCanonicalInsert);
             }
             return insertAggregate(header, lines);
+        }
+
+        @Override
+        public StoredReservationAggregate insertAggregateWithCanonicalLocks(
+            List<UUID> canonicalResourceRoots,
+            StoredReservation header,
+            List<StoredReservationLine> lines,
+            Map<UUID, Integer> capacityByResourceId
+        ) {
+            return insertAggregateWithCanonicalLocks(canonicalResourceRoots, header, lines);
+        }
+
+        @Override
+        public int findMaxCommittedFutureUnits(UUID resourceId, Instant fromInclusive) {
+            List<StoredReservationLine> futureLines = store.values().stream()
+                .filter(agg -> "CONFIRMED".equals(agg.reservation().status())
+                    || "PENDING".equals(agg.reservation().status()))
+                .flatMap(agg -> agg.lines().stream())
+                .filter(line -> "ACTIVE".equals(line.status())
+                    && line.resourceId().equals(resourceId)
+                    && line.endAt().isAfter(fromInclusive))
+                .toList();
+            record Event(Instant at, int delta) { }
+            List<Event> events = new ArrayList<>();
+            for (StoredReservationLine line : futureLines) {
+                Instant clippedStart = line.startAt().isBefore(fromInclusive) ? fromInclusive : line.startAt();
+                events.add(new Event(clippedStart, line.requestedUnits()));
+                events.add(new Event(line.endAt(), -line.requestedUnits()));
+            }
+            events.sort(Comparator.comparing(Event::at).thenComparingInt(Event::delta));
+            int running = 0;
+            int peak = 0;
+            for (Event ev : events) {
+                running += ev.delta();
+                if (running > peak) {
+                    peak = running;
+                }
+            }
+            return peak;
         }
 
         @Override
@@ -1795,6 +1992,24 @@ class ReservationsBusinessTest {
             );
             store.put(reservationId, next);
             return Optional.of(next);
+        }
+
+        @Override
+        public Optional<StoredReservationAggregate> modifyAggregateWithCanonicalLocks(
+            List<UUID> canonicalResourceRoots,
+            UUID reservationId,
+            int expectedVersion,
+            Instant updatedAt,
+            List<StoredReservationLine> replacementLines,
+            Map<UUID, Integer> capacityByResourceId
+        ) {
+            return modifyAggregateWithCanonicalLocks(
+                canonicalResourceRoots,
+                reservationId,
+                expectedVersion,
+                updatedAt,
+                replacementLines
+            );
         }
 
         @Override

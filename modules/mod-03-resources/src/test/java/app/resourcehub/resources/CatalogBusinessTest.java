@@ -434,6 +434,61 @@ class CatalogBusinessTest {
         assertThat(reEnabled.status()).isEqualTo(ResourceStatus.AVAILABLE);
     }
 
+    @Test
+    @DisplayName("TT-044 [PRU-01 / RN-CAT-003]: Actualizacion de capacity >= 1 y bloqueo por pico futuro comprometido (400502)")
+    void shouldEnforceFuturePeakGuardWhenUpdatingCapacity() {
+        ResourceType spaceType = resourceTypeBusiness.createResourceType(
+            "WORKSHOP",
+            "Aula Taller",
+            "Multiplaza",
+            ResourceNature.SPACE
+        );
+        int[] committedPeak = {6};
+        ResourceBusiness capacityBusiness = new ResourceBusiness(
+            resourceRepository,
+            resourceTypeRepository,
+            FIXED_CLOCK,
+            userId -> true,
+            (resourceId, fromInstant) -> committedPeak[0]
+        );
+        CatalogResource created = capacityBusiness.createSimpleResource(
+            spaceType.id(),
+            "AULA-10",
+            "Aula Taller 10",
+            null,
+            10,
+            false,
+            false,
+            null
+        );
+
+        // Permite rebajar exactamente hasta el pico comprometido (10 -> 6)
+        CatalogResource reducedToPeak = capacityBusiness.updateCapacity(created.id(), 6);
+        assertThat(reducedToPeak.capacity()).isEqualTo(6);
+
+        // Rechaza rebajar por debajo del pico comprometido (6 -> 5 < 6) -> BOOKING_CAPACITY_EXCEEDED
+        assertThatThrownBy(() -> capacityBusiness.updateCapacity(created.id(), 5))
+            .isInstanceOf(ResourcesBusinessException.class)
+            .extracting(ex -> ((ResourcesBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.BOOKING_CAPACITY_EXCEEDED);
+
+        // Rechaza capacity < 1 -> VALIDATION_FAILED
+        assertThatThrownBy(() -> capacityBusiness.updateCapacity(created.id(), 0))
+            .isInstanceOf(ResourcesBusinessException.class)
+            .extracting(ex -> ((ResourcesBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        // Rechaza recurso inexistente -> NOT_FOUND
+        assertThatThrownBy(() -> capacityBusiness.updateCapacity(UUID.randomUUID(), 4))
+            .isInstanceOf(ResourcesBusinessException.class)
+            .extracting(ex -> ((ResourcesBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.NOT_FOUND);
+
+        // Permite subir la capacidad (6 -> 12)
+        CatalogResource enlarged = capacityBusiness.updateCapacity(created.id(), 12);
+        assertThat(enlarged.capacity()).isEqualTo(12);
+    }
+
     private static final class InMemoryResourceTypeRepository extends ResourceTypeRepository {
         private final Map<UUID, StoredResourceType> byId = new LinkedHashMap<>();
         private String forcedSqlState;
@@ -559,6 +614,31 @@ class CatalogBusinessTest {
                 current.description(),
                 status,
                 current.capacity(),
+                current.requiresApproval(),
+                current.allowProfessionalApproval(),
+                current.parentId(),
+                current.rootId(),
+                current.hierarchyPath(),
+                current.depth(),
+                current.linkedUserId(),
+                current.createdAt(),
+                updatedAt
+            );
+            byId.put(id, updated);
+            return updated;
+        }
+
+        @Override
+        public StoredResource updateCapacity(UUID id, int capacity, Instant updatedAt) {
+            StoredResource current = byId.get(id);
+            StoredResource updated = new StoredResource(
+                current.id(),
+                current.resourceTypeId(),
+                current.code(),
+                current.name(),
+                current.description(),
+                current.status(),
+                capacity,
                 current.requiresApproval(),
                 current.allowProfessionalApproval(),
                 current.parentId(),

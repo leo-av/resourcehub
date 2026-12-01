@@ -160,7 +160,7 @@ class TraceabilityEndToEndPostgresIT {
         ).data();
         CatalogResource resource = app.resourcehub.resources.api.A.consoleCatalog().createResource(
             actorManager,
-            new CreateResourceCommand(roomType.id(), "SALA-TRA", "Sala Trazabilidad", "Planta 1", 8, true, true, null),
+            new CreateResourceCommand(roomType.id(), "SALA-TRA", "Sala Trazabilidad", "Planta 1", 1, true, true, null),
             "req-res-tra",
             FIXED_CLOCK
         ).data();

@@ -2,6 +2,7 @@ package app.resourcehub.resources.business.logic.instance;
 
 import app.resourcehub.resources.business.structs.CatalogPage;
 import app.resourcehub.resources.business.structs.CatalogResource;
+import app.resourcehub.resources.business.structs.FutureOccupancyCheckPort;
 import app.resourcehub.resources.business.structs.ResourceStatus;
 import app.resourcehub.resources.business.structs.ResourcesBusinessException;
 import app.resourcehub.resources.repository.logic.local.ResourceRepository;
@@ -31,13 +32,14 @@ public class ResourceBusiness {
     private final ResourceTypeRepository resourceTypeRepository;
     private final Clock clock;
     private final Predicate<UUID> linkedUserActiveChecker;
+    private volatile FutureOccupancyCheckPort futureOccupancyCheckPort;
 
     public ResourceBusiness(
         ResourceRepository resourceRepository,
         ResourceTypeRepository resourceTypeRepository,
         Clock clock
     ) {
-        this(resourceRepository, resourceTypeRepository, clock, userId -> true);
+        this(resourceRepository, resourceTypeRepository, clock, userId -> true, (id, from) -> 0);
     }
 
     public ResourceBusiness(
@@ -45,6 +47,16 @@ public class ResourceBusiness {
         ResourceTypeRepository resourceTypeRepository,
         Clock clock,
         Predicate<UUID> linkedUserActiveChecker
+    ) {
+        this(resourceRepository, resourceTypeRepository, clock, linkedUserActiveChecker, (id, from) -> 0);
+    }
+
+    public ResourceBusiness(
+        ResourceRepository resourceRepository,
+        ResourceTypeRepository resourceTypeRepository,
+        Clock clock,
+        Predicate<UUID> linkedUserActiveChecker,
+        FutureOccupancyCheckPort futureOccupancyCheckPort
     ) {
         if (resourceRepository == null) {
             throw new IllegalArgumentException("resourceRepository must not be null");
@@ -59,6 +71,28 @@ public class ResourceBusiness {
         this.resourceTypeRepository = resourceTypeRepository;
         this.clock = clock;
         this.linkedUserActiveChecker = linkedUserActiveChecker != null ? linkedUserActiveChecker : userId -> true;
+        this.futureOccupancyCheckPort = futureOccupancyCheckPort != null ? futureOccupancyCheckPort : (id, from) -> 0;
+    }
+
+    public void registerFutureOccupancyCheckPort(FutureOccupancyCheckPort futureOccupancyCheckPort) {
+        this.futureOccupancyCheckPort = futureOccupancyCheckPort != null ? futureOccupancyCheckPort : (id, from) -> 0;
+    }
+
+    public CatalogResource updateCapacity(UUID id, int newCapacity) {
+        if (newCapacity < 1) {
+            throw new ResourcesBusinessException(ErrorCode.VALIDATION_FAILED, "capacity must be >= 1");
+        }
+        findById(id)
+            .orElseThrow(() -> new ResourcesBusinessException(ErrorCode.NOT_FOUND, "Resource not found"));
+        Instant now = clock.instant();
+        int committedPeak = futureOccupancyCheckPort.maxCommittedFutureUnits(id, now);
+        if (newCapacity < committedPeak) {
+            throw new ResourcesBusinessException(
+                ErrorCode.BOOKING_CAPACITY_EXCEEDED,
+                "Cannot reduce capacity below committed future occupancy peak (" + committedPeak + ")"
+            );
+        }
+        return mapToDomain(resourceRepository.updateCapacity(id, newCapacity, now));
     }
 
     public CatalogResource createSimpleResource(

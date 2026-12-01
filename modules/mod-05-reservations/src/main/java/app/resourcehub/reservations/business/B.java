@@ -78,6 +78,10 @@ public final class B {
             actorSummaryResolver,
             sessionCancelledListener
         );
+        if (app.resourcehub.resources.business.B.isInitialized()) {
+            app.resourcehub.resources.business.B.resources()
+                .registerFutureOccupancyCheckPort(R.reservations()::findMaxCommittedFutureUnits);
+        }
     }
 
     public static EffectiveAvailabilityBusiness availability() {
@@ -95,6 +99,9 @@ public final class B {
     }
 
     public static void terminate() {
+        if (app.resourcehub.resources.business.B.isInitialized()) {
+            app.resourcehub.resources.business.B.resources().registerFutureOccupancyCheckPort(null);
+        }
         availabilityBusiness = null;
         reservationBusiness = null;
     }
