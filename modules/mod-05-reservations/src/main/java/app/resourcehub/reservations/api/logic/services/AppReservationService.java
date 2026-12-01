@@ -106,6 +106,15 @@ public class AppReservationService {
     public InternalProblem toInternalProblem(SharedDomainException ex, String instancePath, String requestId) {
         ErrorCode code = ex.getErrorCode();
         int httpStatus = mapHttpStatus(code);
+        List<app.resourcehub.shared.api.structs.ErrorDetail> lineDetails =
+            ex instanceof ReservationsBusinessException resEx
+                ? resEx.getLineErrors().stream()
+                    .map(err -> new app.resourcehub.shared.api.structs.ErrorDetail(
+                        "lines[" + err.lineIndex() + "]",
+                        err.message()
+                    ))
+                    .toList()
+                : List.of();
         return new InternalProblem(
             URI.create("https://internal.resourcehub/problems/" + code.name().toLowerCase().replace('_', '-')),
             code.name(),
@@ -116,7 +125,7 @@ public class AppReservationService {
             effectiveRequestId(requestId),
             null,
             List.of(),
-            List.of(),
+            lineDetails,
             List.of()
         );
     }

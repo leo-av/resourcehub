@@ -36,6 +36,18 @@ public final class B {
         Predicate<UUID> holderActiveChecker,
         Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver
     ) {
+        init(clock, resourceNatureLookup, holderActiveChecker, actorSummaryResolver, null);
+    }
+
+    public static void init(
+        Clock clock,
+        Function<UUID, ResourceNature> resourceNatureLookup,
+        Predicate<UUID> holderActiveChecker,
+        Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver,
+        java.util.function.Consumer<
+            app.resourcehub.reservations.business.structs.SessionCancelledNotification
+        > sessionCancelledListener
+    ) {
         Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
         Function<UUID, CatalogResource> catalogLookup =
             resourceId -> app.resourcehub.resources.business.B.resources().getResourceDescriptor(resourceId);
@@ -63,7 +75,8 @@ public final class B {
             auditSupplier,
             resourceNatureLookup,
             holderActiveChecker,
-            actorSummaryResolver
+            actorSummaryResolver,
+            sessionCancelledListener
         );
     }
 

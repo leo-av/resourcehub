@@ -86,7 +86,10 @@ public class EdgeGatewayService {
         List<TranslatedErrorDetail> fields = problem.fieldErrors().stream()
             .map(err -> new TranslatedErrorDetail(err.field(), err.message()))
             .toList();
-        TranslatedError translated = B.errorTranslation().translate(problem.code(), fields);
+        List<TranslatedErrorDetail> lines = problem.lineErrors().stream()
+            .map(err -> new TranslatedErrorDetail(err.field(), err.message()))
+            .toList();
+        TranslatedError translated = B.errorTranslation().translate(problem.code(), fields, lines);
         return toGatewayResponse(sanitized.requestId(), translated);
     }
 

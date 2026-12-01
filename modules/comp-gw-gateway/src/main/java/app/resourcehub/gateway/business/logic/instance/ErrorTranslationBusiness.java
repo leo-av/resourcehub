@@ -34,12 +34,29 @@ public class ErrorTranslationBusiness {
     }
 
     public TranslatedError translate(ErrorCode errorCode, List<TranslatedErrorDetail> fieldErrors) {
+        return translate(errorCode, fieldErrors, List.of());
+    }
+
+    public TranslatedError translate(
+        ErrorCode errorCode,
+        List<TranslatedErrorDetail> fieldErrors,
+        List<TranslatedErrorDetail> lineErrors
+    ) {
         if (errorCode == null || errorCode == ErrorCode.OK) {
             return translateUnhandled(new IllegalArgumentException("ErrorCode must not be null or OK"), "n/a");
         }
         CachedErrorDefinition definition = cacheRepository.resolve(errorCode.name());
         List<TranslatedErrorDetail> safeErrors;
-        if (errorCode == ErrorCode.VALIDATION_FAILED && fieldErrors != null && !fieldErrors.isEmpty()) {
+        if (lineErrors != null && !lineErrors.isEmpty()) {
+            safeErrors = lineErrors.stream()
+                .map(err -> new TranslatedErrorDetail(
+                    err.field(),
+                    err.message() != null && !err.message().isBlank()
+                        ? err.message()
+                        : definition.defaultMessage()
+                ))
+                .toList();
+        } else if (errorCode == ErrorCode.VALIDATION_FAILED && fieldErrors != null && !fieldErrors.isEmpty()) {
             safeErrors = fieldErrors;
         } else {
             safeErrors = List.of(new TranslatedErrorDetail(null, definition.defaultMessage()));

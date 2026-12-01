@@ -2,6 +2,7 @@ package app.resourcehub.reservations.repository.logic.local;
 
 import app.resourcehub.reservations.repository.base.PostgresRepository;
 import app.resourcehub.reservations.repository.structs.ReservationsRepositoryException;
+import app.resourcehub.reservations.repository.structs.StoredCancelledTransition;
 import app.resourcehub.reservations.repository.structs.StoredReservation;
 import app.resourcehub.reservations.repository.structs.StoredReservationAggregate;
 import app.resourcehub.reservations.repository.structs.StoredReservationLine;
@@ -13,7 +14,9 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -108,7 +111,8 @@ public class ReservationRepository extends PostgresRepository {
                     }
                 }
                 try (PreparedStatement psOverlap = conn.prepareStatement(overlapSql)) {
-                    for (StoredReservationLine line : lines) {
+                    for (int i = 0; i < lines.size(); i++) {
+                        StoredReservationLine line = lines.get(i);
                         psOverlap.setObject(1, line.resourceId());
                         psOverlap.setTimestamp(2, Timestamp.from(line.startAt()));
                         psOverlap.setTimestamp(3, Timestamp.from(line.endAt()));
@@ -116,9 +120,10 @@ public class ReservationRepository extends PostgresRepository {
                             if (rs.next()) {
                                 conn.rollback();
                                 throw new ReservationsRepositoryException(
-                                    "Concurrent booking conflict detected under canonical lock",
+                                    "Concurrent booking conflict detected under canonical lock on line " + i,
                                     null,
-                                    "23P01"
+                                    "23P01",
+                                    i
                                 );
                             }
                         }
@@ -159,7 +164,9 @@ public class ReservationRepository extends PostgresRepository {
     public Optional<StoredReservationAggregate> findById(UUID reservationId) {
         String headerSql = "SELECT " + HEADER_COLUMNS + " FROM reservations.reservation WHERE id = ?";
         String linesSql = "SELECT " + LINE_COLUMNS
-            + " FROM reservations.reservation_line WHERE reservation_id = ? ORDER BY line_number ASC, id ASC";
+            + " FROM reservations.reservation_line"
+            + " WHERE reservation_id = ? AND status <> 'CANCELLED'"
+            + " ORDER BY line_number ASC, id ASC";
         return executeWithConnection(conn -> {
             Optional<StoredReservation> headerOpt;
             try (PreparedStatement psHeader = conn.prepareStatement(headerSql)) {
@@ -228,6 +235,7 @@ public class ReservationRepository extends PostgresRepository {
         String linesSql = "SELECT " + LINE_COLUMNS + """
             FROM reservations.reservation_line
             WHERE reservation_id = ANY(?)
+              AND status <> 'CANCELLED'
             ORDER BY reservation_id ASC, line_number ASC, id ASC
             """;
         java.util.Map<UUID, List<StoredReservationLine>> linesByReservation = new java.util.LinkedHashMap<>();
@@ -388,8 +396,27 @@ public class ReservationRepository extends PostgresRepository {
         Instant updatedAt,
         StoredReservationLine replacementLine
     ) {
-        if (reservationId == null || replacementLine == null) {
-            throw new ReservationsRepositoryException("reservationId and replacementLine must not be null");
+        if (replacementLine == null) {
+            throw new ReservationsRepositoryException("reservationId and replacementLines must not be null");
+        }
+        return modifyAggregateWithCanonicalLocks(
+            canonicalResourceRoots,
+            reservationId,
+            expectedVersion,
+            updatedAt,
+            List.of(replacementLine)
+        );
+    }
+
+    public Optional<StoredReservationAggregate> modifyAggregateWithCanonicalLocks(
+        List<UUID> canonicalResourceRoots,
+        UUID reservationId,
+        int expectedVersion,
+        Instant updatedAt,
+        List<StoredReservationLine> replacementLines
+    ) {
+        if (reservationId == null || replacementLines == null || replacementLines.isEmpty()) {
+            throw new ReservationsRepositoryException("reservationId and replacementLines must not be null or empty");
         }
         List<UUID> sortedLockKeys = canonicalLockOrder(canonicalResourceRoots);
         String advisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))";
@@ -408,18 +435,24 @@ public class ReservationRepository extends PostgresRepository {
                 updated_at = ?
             WHERE id = ? AND version = ?
             """ + "RETURNING " + HEADER_COLUMNS;
-        String updateLineSql = """
+        String cancelExcessLinesSql = """
             UPDATE reservations.reservation_line
-            SET resource_id = ?,
-                resource_root_id = ?,
-                start_at = ?,
-                end_at = ?,
-                requested_units = ?,
-                is_exclusive = ?,
-                line_amount_minor = ?,
-                currency_code = ?
-            WHERE reservation_id = ? AND status = 'ACTIVE'
-            """ + "RETURNING " + LINE_COLUMNS;
+            SET status = 'CANCELLED'
+            WHERE reservation_id = ? AND line_number > ? AND status <> 'CANCELLED'
+            """;
+        String upsertLineSql = "INSERT INTO reservations.reservation_line (" + LINE_COLUMNS + ") "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            + "ON CONFLICT (reservation_id, line_number) DO UPDATE "
+            + "SET resource_id = EXCLUDED.resource_id, "
+            + "resource_root_id = EXCLUDED.resource_root_id, "
+            + "start_at = EXCLUDED.start_at, "
+            + "end_at = EXCLUDED.end_at, "
+            + "requested_units = EXCLUDED.requested_units, "
+            + "is_exclusive = EXCLUDED.is_exclusive, "
+            + "status = 'ACTIVE', "
+            + "line_amount_minor = EXCLUDED.line_amount_minor, "
+            + "currency_code = EXCLUDED.currency_code "
+            + "RETURNING " + LINE_COLUMNS;
 
         return executeWithConnection(conn -> {
             boolean previousAutoCommit = conn.getAutoCommit();
@@ -432,18 +465,23 @@ public class ReservationRepository extends PostgresRepository {
                     }
                 }
                 try (PreparedStatement psOverlap = conn.prepareStatement(overlapSql)) {
-                    psOverlap.setObject(1, replacementLine.resourceId());
-                    psOverlap.setObject(2, reservationId);
-                    psOverlap.setTimestamp(3, Timestamp.from(replacementLine.startAt()));
-                    psOverlap.setTimestamp(4, Timestamp.from(replacementLine.endAt()));
-                    try (ResultSet rs = psOverlap.executeQuery()) {
-                        if (rs.next()) {
-                            conn.rollback();
-                            throw new ReservationsRepositoryException(
-                                "Concurrent booking conflict detected under canonical lock during modification",
-                                null,
-                                "23P01"
-                            );
+                    for (int i = 0; i < replacementLines.size(); i++) {
+                        StoredReservationLine line = replacementLines.get(i);
+                        psOverlap.setObject(1, line.resourceId());
+                        psOverlap.setObject(2, reservationId);
+                        psOverlap.setTimestamp(3, Timestamp.from(line.startAt()));
+                        psOverlap.setTimestamp(4, Timestamp.from(line.endAt()));
+                        try (ResultSet rs = psOverlap.executeQuery()) {
+                            if (rs.next()) {
+                                conn.rollback();
+                                throw new ReservationsRepositoryException(
+                                    "Concurrent booking conflict detected under canonical lock during modification"
+                                        + " on line " + i,
+                                    null,
+                                    "23P01",
+                                    i
+                                );
+                            }
                         }
                     }
                 }
@@ -460,20 +498,19 @@ public class ReservationRepository extends PostgresRepository {
                         updatedHeader = mapHeader(rs);
                     }
                 }
-                List<StoredReservationLine> updatedLines = new ArrayList<>();
-                try (PreparedStatement psLine = conn.prepareStatement(updateLineSql)) {
-                    psLine.setObject(1, replacementLine.resourceId());
-                    psLine.setObject(2, replacementLine.resourceRootId());
-                    psLine.setTimestamp(3, Timestamp.from(replacementLine.startAt()));
-                    psLine.setTimestamp(4, Timestamp.from(replacementLine.endAt()));
-                    psLine.setInt(5, replacementLine.requestedUnits());
-                    psLine.setBoolean(6, replacementLine.exclusive());
-                    psLine.setLong(7, replacementLine.lineAmountMinor());
-                    psLine.setString(8, replacementLine.currencyCode());
-                    psLine.setObject(9, reservationId);
-                    try (ResultSet rs = psLine.executeQuery()) {
-                        while (rs.next()) {
-                            updatedLines.add(mapLine(rs));
+                try (PreparedStatement psExcess = conn.prepareStatement(cancelExcessLinesSql)) {
+                    psExcess.setObject(1, reservationId);
+                    psExcess.setShort(2, (short) replacementLines.size());
+                    psExcess.executeUpdate();
+                }
+                List<StoredReservationLine> updatedLines = new ArrayList<>(replacementLines.size());
+                try (PreparedStatement psLine = conn.prepareStatement(upsertLineSql)) {
+                    for (StoredReservationLine line : replacementLines) {
+                        bindLine(psLine, line);
+                        try (ResultSet rs = psLine.executeQuery()) {
+                            if (rs.next()) {
+                                updatedLines.add(mapLine(rs));
+                            }
                         }
                     }
                 }
@@ -486,6 +523,199 @@ public class ReservationRepository extends PostgresRepository {
                 conn.setAutoCommit(previousAutoCommit);
             }
         }, "ReservationRepository.modifyAggregateWithCanonicalLocks");
+    }
+
+    public List<StoredCancelledTransition> cancelReservationsByPersonSessionWithCanonicalLock(
+        UUID personResourceId,
+        Instant sessionStartAt,
+        Instant sessionEndAt,
+        String cancellationSource,
+        Instant updatedAt
+    ) {
+        if (personResourceId == null || sessionStartAt == null || sessionEndAt == null) {
+            throw new ReservationsRepositoryException(
+                "personResourceId, sessionStartAt and sessionEndAt must not be null"
+            );
+        }
+        String discoverRootsSql = """
+            SELECT DISTINCT rl_all.resource_root_id
+            FROM reservations.reservation r
+            JOIN reservations.reservation_line rl_match ON rl_match.reservation_id = r.id
+            JOIN reservations.reservation_line rl_all ON rl_all.reservation_id = r.id
+            WHERE r.status IN ('PENDING', 'CONFIRMED')
+              AND rl_match.resource_id = ?
+              AND rl_match.status = 'ACTIVE'
+              AND rl_all.status = 'ACTIVE'
+              AND tstzrange(rl_match.start_at, rl_match.end_at, '[)')
+                  && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+            """;
+        String advisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))";
+        String findMatchingIdsSql = """
+            SELECT DISTINCT r.id, r.created_at
+            FROM reservations.reservation r
+            JOIN reservations.reservation_line rl ON rl.reservation_id = r.id
+            WHERE r.status IN ('PENDING', 'CONFIRMED')
+              AND rl.resource_id = ?
+              AND rl.status = 'ACTIVE'
+              AND tstzrange(rl.start_at, rl.end_at, '[)')
+                  && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+            ORDER BY r.created_at ASC, r.id ASC
+            """;
+        String lockHeadersSql = "SELECT " + HEADER_COLUMNS + """
+            FROM reservations.reservation
+            WHERE id = ANY(?)
+            ORDER BY created_at ASC, id ASC
+            FOR UPDATE
+            """;
+        String findLinesSql = "SELECT " + LINE_COLUMNS + """
+            FROM reservations.reservation_line
+            WHERE reservation_id = ANY(?) AND status = 'ACTIVE'
+            ORDER BY reservation_id ASC, line_number ASC, id ASC
+            """;
+        String updateHeadersSql = """
+            UPDATE reservations.reservation
+            SET status = 'CANCELLED',
+                pending_reason = NULL,
+                expires_at = NULL,
+                cancellation_source = ?,
+                caused_by_block_id = NULL,
+                version = version + 1,
+                updated_at = ?
+            WHERE id = ANY(?)
+            """ + "RETURNING " + HEADER_COLUMNS;
+        String releaseLinesSql = """
+            UPDATE reservations.reservation_line
+            SET status = 'RELEASED'
+            WHERE reservation_id = ANY(?) AND status = 'ACTIVE'
+            """ + "RETURNING " + LINE_COLUMNS;
+
+        return executeWithConnection(conn -> {
+            boolean previousAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                List<UUID> candidateRoots = new ArrayList<>();
+                candidateRoots.add(personResourceId);
+                try (PreparedStatement psRoots = conn.prepareStatement(discoverRootsSql)) {
+                    psRoots.setObject(1, personResourceId);
+                    psRoots.setTimestamp(2, Timestamp.from(sessionStartAt));
+                    psRoots.setTimestamp(3, Timestamp.from(sessionEndAt));
+                    try (ResultSet rs = psRoots.executeQuery()) {
+                        while (rs.next()) {
+                            candidateRoots.add(rs.getObject(1, UUID.class));
+                        }
+                    }
+                }
+                try (PreparedStatement psLock = conn.prepareStatement(advisoryLockSql)) {
+                    for (UUID key : canonicalLockOrder(candidateRoots)) {
+                        psLock.setString(1, key.toString());
+                        psLock.execute();
+                    }
+                }
+
+                List<UUID> matchedIds = new ArrayList<>();
+                try (PreparedStatement psIds = conn.prepareStatement(findMatchingIdsSql)) {
+                    psIds.setObject(1, personResourceId);
+                    psIds.setTimestamp(2, Timestamp.from(sessionStartAt));
+                    psIds.setTimestamp(3, Timestamp.from(sessionEndAt));
+                    try (ResultSet rs = psIds.executeQuery()) {
+                        while (rs.next()) {
+                            matchedIds.add(rs.getObject(1, UUID.class));
+                        }
+                    }
+                }
+                if (matchedIds.isEmpty()) {
+                    conn.commit();
+                    return List.of();
+                }
+
+                UUID[] idArray = matchedIds.toArray(UUID[]::new);
+                java.sql.Array sqlIds = conn.createArrayOf("uuid", idArray);
+                try {
+                    List<StoredReservation> beforeHeaders = new ArrayList<>(matchedIds.size());
+                    try (PreparedStatement psHeaders = conn.prepareStatement(lockHeadersSql)) {
+                        psHeaders.setArray(1, sqlIds);
+                        try (ResultSet rs = psHeaders.executeQuery()) {
+                            while (rs.next()) {
+                                beforeHeaders.add(mapHeader(rs));
+                            }
+                        }
+                    }
+
+                    Map<UUID, List<StoredReservationLine>> beforeLinesByRes = new LinkedHashMap<>();
+                    for (UUID id : matchedIds) {
+                        beforeLinesByRes.put(id, new ArrayList<>());
+                    }
+                    try (PreparedStatement psLines = conn.prepareStatement(findLinesSql)) {
+                        psLines.setArray(1, sqlIds);
+                        try (ResultSet rs = psLines.executeQuery()) {
+                            while (rs.next()) {
+                                StoredReservationLine line = mapLine(rs);
+                                List<StoredReservationLine> bucket = beforeLinesByRes.get(line.reservationId());
+                                if (bucket != null) {
+                                    bucket.add(line);
+                                }
+                            }
+                        }
+                    }
+
+                    Map<UUID, StoredReservation> afterHeadersByRes = new LinkedHashMap<>();
+                    try (PreparedStatement psUpdH = conn.prepareStatement(updateHeadersSql)) {
+                        psUpdH.setString(1, cancellationSource);
+                        psUpdH.setTimestamp(2, Timestamp.from(updatedAt));
+                        psUpdH.setArray(3, sqlIds);
+                        try (ResultSet rs = psUpdH.executeQuery()) {
+                            while (rs.next()) {
+                                StoredReservation h = mapHeader(rs);
+                                afterHeadersByRes.put(h.id(), h);
+                            }
+                        }
+                    }
+
+                    Map<UUID, List<StoredReservationLine>> afterLinesByRes = new LinkedHashMap<>();
+                    for (UUID id : matchedIds) {
+                        afterLinesByRes.put(id, new ArrayList<>());
+                    }
+                    try (PreparedStatement psRelL = conn.prepareStatement(releaseLinesSql)) {
+                        psRelL.setArray(1, sqlIds);
+                        try (ResultSet rs = psRelL.executeQuery()) {
+                            while (rs.next()) {
+                                StoredReservationLine line = mapLine(rs);
+                                List<StoredReservationLine> bucket = afterLinesByRes.get(line.reservationId());
+                                if (bucket != null) {
+                                    bucket.add(line);
+                                }
+                            }
+                        }
+                    }
+
+                    List<StoredCancelledTransition> transitions = new ArrayList<>(beforeHeaders.size());
+                    for (StoredReservation beforeHeader : beforeHeaders) {
+                        UUID id = beforeHeader.id();
+                        StoredReservationAggregate beforeAgg = new StoredReservationAggregate(
+                            beforeHeader,
+                            List.copyOf(beforeLinesByRes.get(id))
+                        );
+                        List<StoredReservationLine> afterLines = afterLinesByRes.get(id).stream()
+                            .sorted(java.util.Comparator.comparingInt(StoredReservationLine::lineNumber))
+                            .toList();
+                        StoredReservationAggregate afterAgg = new StoredReservationAggregate(
+                            afterHeadersByRes.get(id),
+                            afterLines
+                        );
+                        transitions.add(new StoredCancelledTransition(beforeAgg, afterAgg));
+                    }
+                    conn.commit();
+                    return List.copyOf(transitions);
+                } finally {
+                    sqlIds.free();
+                }
+            } catch (SQLException | RuntimeException ex) {
+                conn.rollback();
+                throw ex;
+            } finally {
+                conn.setAutoCommit(previousAutoCommit);
+            }
+        }, "ReservationRepository.cancelReservationsByPersonSessionWithCanonicalLock");
     }
 
     public Optional<StoredReservation> updateStatus(

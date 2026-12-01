@@ -44,8 +44,21 @@ public final class XF {
         Predicate<UUID> holderActiveChecker,
         Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver
     ) {
+        init(dataSource, clock, resourceNatureLookup, holderActiveChecker, actorSummaryResolver, null);
+    }
+
+    public static void init(
+        DataSource dataSource,
+        Clock clock,
+        Function<UUID, ResourceNature> resourceNatureLookup,
+        Predicate<UUID> holderActiveChecker,
+        Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver,
+        java.util.function.Consumer<
+            app.resourcehub.reservations.business.structs.SessionCancelledNotification
+        > sessionCancelledListener
+    ) {
         R.init(dataSource);
-        B.init(clock, resourceNatureLookup, holderActiveChecker, actorSummaryResolver);
+        B.init(clock, resourceNatureLookup, holderActiveChecker, actorSummaryResolver, sessionCancelledListener);
         A.init();
     }
 
