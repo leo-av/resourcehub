@@ -447,7 +447,26 @@ public class ReservationBusiness {
                 header,
                 builtLines,
                 capacityByResourceId,
-                hierarchyRelatedIdsByResourceId
+                hierarchyRelatedIdsByResourceId,
+                () -> {
+                    for (int i = 0; i < builtLines.size(); i++) {
+                        StoredReservationLine line = builtLines.get(i);
+                        try {
+                            validateSlotBookable(
+                                resolveHierarchyFamily(line.resourceId()),
+                                new TimeInterval(line.startAt(), line.endAt()),
+                                orgContext
+                            );
+                        } catch (SharedDomainException domainEx) {
+                            List<ReservationLineError> lineErr = reportLineErrors
+                                ? List.of(new ReservationLineError(i, domainEx.getErrorCode(), domainEx.getMessage()))
+                                : List.of();
+                            throw new ReservationsBusinessException(
+                                domainEx.getErrorCode(), domainEx.getMessage(), lineErr
+                            );
+                        }
+                    }
+                }
             );
         } catch (ReservationsRepositoryException ex) {
             if (ex.isCapacityExceeded()) {

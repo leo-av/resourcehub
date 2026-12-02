@@ -1850,6 +1850,209 @@ class ReservationsBusinessTest {
             .isEqualTo(ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE);
     }
 
+    @Test
+    @DisplayName("TT-048 & TT-049 [PRU-01/04 / D-44]: previewBlockConflicts, rechazo 400401 y confirmForce atómico")
+    void tt048AndTt049ForcedManualBlockOrchestrationAndPreview() {
+        UUID pabellonId = UUID.fromString("01960000-0000-7000-8000-000000004801");
+        UUID pistaAId = UUID.fromString("01960000-0000-7000-8000-000000004802");
+        UUID pistaBId = UUID.fromString("01960000-0000-7000-8000-000000004803");
+        UUID proyectorId = UUID.fromString("01960000-0000-7000-8000-000000004804");
+
+        CatalogResource pabellon = sampleResource(pabellonId, ResourceStatus.AVAILABLE, 1, null, pabellonId, "r_pab48", (short) 1);
+        CatalogResource pistaA = sampleResource(pistaAId, ResourceStatus.AVAILABLE, 1, pabellonId, pabellonId, "r_pab48.r_pa48", (short) 2);
+        CatalogResource pistaB = sampleResource(pistaBId, ResourceStatus.AVAILABLE, 1, pabellonId, pabellonId, "r_pab48.r_pb48", (short) 2);
+        CatalogResource proyector = sampleResource(proyectorId, ResourceStatus.AVAILABLE, 1, null, proyectorId, "r_proj48", (short) 1);
+
+        Map<UUID, CatalogResource> localCatalog = new LinkedHashMap<>();
+        localCatalog.put(pabellonId, pabellon);
+        localCatalog.put(pistaAId, pistaA);
+        localCatalog.put(pistaBId, pistaB);
+        localCatalog.put(proyectorId, proyector);
+
+        Function<UUID, CatalogResource> localLookup = id -> {
+            CatalogResource found = localCatalog.get(id);
+            if (found == null) {
+                throw new ReservationsBusinessException(ErrorCode.NOT_FOUND, "Resource not found");
+            }
+            return found;
+        };
+
+        Map<UUID, app.resourcehub.resources.business.structs.ResourceHierarchyFamily> families = new LinkedHashMap<>();
+        families.put(pabellonId, new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+            pabellon, List.of(), List.of(pistaA, pistaB)
+        ));
+        families.put(pistaAId, new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+            pistaA, List.of(pabellon), List.of()
+        ));
+        families.put(pistaBId, new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+            pistaB, List.of(pabellon), List.of()
+        ));
+        families.put(proyectorId, new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+            proyector, List.of(), List.of()
+        ));
+
+        InMemoryWeeklyScheduleRepository scheduleRepo = new InMemoryWeeklyScheduleRepository();
+        InMemoryTemporalBlockRepository blockRepo = new InMemoryTemporalBlockRepository();
+        InMemoryReservationRepository repo = new InMemoryReservationRepository();
+        InMemoryHistoryRepository historyRepo = new InMemoryHistoryRepository();
+        InMemoryAuditRepository auditRepo = new InMemoryAuditRepository();
+        ReservationHistoryBusiness historyBiz = new ReservationHistoryBusiness(historyRepo, FIXED_CLOCK);
+        AuditLogBusiness auditBiz = new AuditLogBusiness(auditRepo, FIXED_CLOCK);
+
+        ScheduleBusiness schedBiz = new ScheduleBusiness(scheduleRepo, localLookup, FIXED_CLOCK);
+        AvailabilityRulesBusiness rulesBiz = new AvailabilityRulesBusiness(blockRepo, schedBiz, localLookup, FIXED_CLOCK);
+        rulesBiz.registerHierarchyFamilyLookup(families::get);
+
+        ReservationBusiness resBiz = new ReservationBusiness(
+            repo, () -> schedBiz, () -> rulesBiz, localLookup, FIXED_CLOCK, () -> historyBiz, () -> auditBiz
+        );
+        resBiz.registerHierarchyFamilyLookup(families::get);
+
+        List<app.resourcehub.reservations.business.structs.ForcedBlockCancellationNotification> notifications = new ArrayList<>();
+        app.resourcehub.reservations.business.logic.instance.ManualBlockOrchestratorBusiness orchestrator =
+            new app.resourcehub.reservations.business.logic.instance.ManualBlockOrchestratorBusiness(
+                repo, () -> rulesBiz, localLookup, FIXED_CLOCK, () -> historyBiz, () -> auditBiz, notifications::add
+            );
+        orchestrator.registerHierarchyFamilyLookup(families::get);
+
+        for (UUID id : List.of(pabellonId, pistaAId, pistaBId, proyectorId)) {
+            schedBiz.replaceWeeklySchedules(
+                id,
+                List.of(new WeeklyScheduleEntry(1, LocalTime.of(8, 0), LocalTime.of(20, 0), null, null))
+            );
+        }
+
+        Instant s10 = Instant.parse("2026-11-30T09:00:00Z"); // 10:00 CET
+        Instant e11 = Instant.parse("2026-11-30T10:00:00Z"); // 11:00 CET
+        Instant s12 = Instant.parse("2026-11-30T11:00:00Z"); // 12:00 CET
+        Instant e13 = Instant.parse("2026-11-30T12:00:00Z"); // 13:00 CET
+
+        Reservation compRes = resBiz.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(List.of(
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(pistaAId, s10, e11, 1),
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(proyectorId, s12, e13, 1)
+            ), null),
+            MADRID_ORG,
+            "corr-res-comp"
+        );
+        Reservation siblingRes = resBiz.createReservation(
+            CLIENT_USER_2,
+            new CreateReservationCommand(pistaBId, s10, e11, 1, null),
+            MADRID_ORG,
+            "corr-res-sib"
+        );
+
+        // ESC-01: preview sobre Pista-A en [10:00, 11:00) -> solo compRes (NO hermano Pista-B)
+        var preview = orchestrator.previewBlockConflicts(CONSOLE_MANAGER, pistaAId, s10, e11, "req-prev-1");
+        assertThat(preview.resourceId()).isEqualTo(pistaAId);
+        assertThat(preview.conflictingCount()).isEqualTo(1);
+        assertThat(preview.requiresForceConfirmation()).isTrue();
+        assertThat(preview.conflictingReservations())
+            .extracting(app.resourcehub.reservations.business.structs.ConflictingReservationItem::reservationId)
+            .containsExactly(compRes.id());
+
+        // ESC-02: executeManualBlock con forcedConfirmation=false -> AVAILABILITY_ACTIVE_RESERVATIONS_CONFLICT (400401)
+        assertThatThrownBy(() -> orchestrator.executeManualBlock(
+            CONSOLE_MANAGER,
+            pistaAId,
+            new app.resourcehub.availability.business.structs.CreateTemporalBlockCommand(
+                BlockOrigin.MANUAL,
+                s10,
+                e11,
+                false,
+                null,
+                "Averia electrica"
+            ),
+            "req-block-reject"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .satisfies(ex -> {
+                ReservationsBusinessException rbe = (ReservationsBusinessException) ex;
+                assertThat(rbe.getErrorCode()).isEqualTo(ErrorCode.AVAILABILITY_ACTIVE_RESERVATIONS_CONFLICT);
+                assertThat(rbe.getConflictDetails()).hasSize(1);
+            });
+        assertThat(blockRepo.findActiveOverlapping(pistaAId, s10, e11)).isEmpty();
+        assertThat(repo.findById(compRes.id()).orElseThrow().reservation().status()).isEqualTo("CONFIRMED");
+
+        // ESC-03: executeManualBlock con forcedConfirmation=true sobre Pabellon
+        // crea bloqueo y cancela compRes (entera) + siblingRes
+        var forced = orchestrator.executeManualBlock(
+            CONSOLE_MANAGER,
+            pabellonId,
+            new app.resourcehub.availability.business.structs.CreateTemporalBlockCommand(
+                BlockOrigin.MAINTENANCE,
+                s10,
+                e11,
+                true,
+                null,
+                "Corte general pabellon"
+            ),
+            "req-block-force"
+        );
+        assertThat(forced.block().forcedConfirmation()).isTrue();
+        assertThat(forced.cancelledReservationsCount()).isEqualTo(2);
+        assertThat(forced.cancelledReservationIds()).containsExactlyInAnyOrder(compRes.id(), siblingRes.id());
+        assertThat(notifications).hasSize(2);
+
+        var updatedComp = repo.findById(compRes.id()).orElseThrow();
+        assertThat(updatedComp.reservation().status()).isEqualTo("CANCELLED");
+        assertThat(updatedComp.reservation().cancellationSource()).isEqualTo("FORCED_MANUAL_BLOCK");
+        assertThat(updatedComp.reservation().causedByBlockId()).isEqualTo(forced.block().id());
+        assertThat(updatedComp.lines()).allMatch(l -> "RELEASED".equals(l.status()));
+        assertThat(historyRepo.findByReservationId(compRes.id()))
+            .anyMatch(h -> "CANCELLED".equals(h.changeType()) && "CANCELLED".equals(h.newStatus()));
+        assertThat(auditRepo.countByFilter(new AuditLogQueryFilter(
+            null, null, null, null, null, null
+        ))).isGreaterThanOrEqualTo(3L);
+
+        // ESC-02/TT-049: toInternalProblem mapea AVAILABILITY_ACTIVE_RESERVATIONS_CONFLICT -> HTTP 409 + conflictingReservations[]
+        var consoleSvc = new app.resourcehub.reservations.api.logic.services.ConsoleReservationService();
+        var conflictEx = new ReservationsBusinessException(
+            ErrorCode.AVAILABILITY_ACTIVE_RESERVATIONS_CONFLICT,
+            "Active reservations conflict",
+            List.of(),
+            preview.conflictingReservations()
+        );
+        var problem = consoleSvc.toInternalProblem(conflictEx, "/api/v1/console/resources/" + pistaAId + "/blocks", "req-p");
+        assertThat(problem.status()).isEqualTo(409);
+        assertThat(problem.lineErrors()).hasSize(1);
+
+        // Guardas de entrada y scopes en previewBlockConflicts / executeManualBlock
+        assertThatThrownBy(() -> orchestrator.previewBlockConflicts(CLIENT_USER_1, pistaAId, s10, e11, "req-403"))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.SCOPE_VIOLATION);
+        assertThatThrownBy(() -> orchestrator.previewBlockConflicts(CONSOLE_MANAGER, pistaAId, e11, s10, "req-422"))
+            .isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.AVAILABILITY_INVALID_INTERVAL);
+        assertThatThrownBy(() -> orchestrator.executeManualBlock(
+            CONSOLE_MANAGER,
+            pistaAId,
+            new app.resourcehub.availability.business.structs.CreateTemporalBlockCommand(
+                BlockOrigin.CALENDAR, s10, e11, true, "ev-cal", "Bad"
+            ),
+            "req-cal-bad"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        // Bloqueo sin conflictos con confirmForce=false -> OK y sin cancelaciones
+        var cleanPreview = orchestrator.previewBlockConflicts(CONSOLE_MANAGER, proyectorId, s10, e11, "req-prev-clean");
+        assertThat(cleanPreview.conflictingCount()).isZero();
+        assertThat(cleanPreview.requiresForceConfirmation()).isFalse();
+        var cleanBlock = orchestrator.executeManualBlock(
+            CONSOLE_MANAGER,
+            proyectorId,
+            new app.resourcehub.availability.business.structs.CreateTemporalBlockCommand(
+                BlockOrigin.MANUAL, s10, e11, false, null, "Revision optica"
+            ),
+            "req-block-clean"
+        );
+        assertThat(cleanBlock.cancelledReservationsCount()).isZero();
+        assertThat(cleanBlock.block().forcedConfirmation()).isFalse();
+    }
+
     private static CatalogResource sampleResource(UUID id, ResourceStatus status) {
         return sampleResource(id, status, 1, null, id, "r_demo", (short) 0);
     }
@@ -1972,6 +2175,28 @@ class ReservationsBusinessTest {
             Map<UUID, Integer> capacityByResourceId,
             Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId
         ) {
+            return insertAggregateWithCanonicalLocks(
+                canonicalResourceRoots,
+                header,
+                lines,
+                capacityByResourceId,
+                hierarchyRelatedIdsByResourceId,
+                null
+            );
+        }
+
+        @Override
+        public StoredReservationAggregate insertAggregateWithCanonicalLocks(
+            List<UUID> canonicalResourceRoots,
+            StoredReservation header,
+            List<StoredReservationLine> lines,
+            Map<UUID, Integer> capacityByResourceId,
+            Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId,
+            Runnable postLockValidator
+        ) {
+            if (postLockValidator != null) {
+                postLockValidator.run();
+            }
             return insertAggregateWithCanonicalLocks(canonicalResourceRoots, header, lines);
         }
 
@@ -2252,6 +2477,97 @@ class ReservationsBusinessTest {
                 out.add(new app.resourcehub.reservations.repository.structs.StoredCancelledTransition(current, after));
             }
             return List.copyOf(out);
+        }
+
+        @Override
+        public List<app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine>
+                findActiveConflictingLines(
+            List<UUID> familyResourceIds,
+            Instant rangeStart,
+            Instant rangeEnd
+        ) {
+            if (familyResourceIds == null || familyResourceIds.isEmpty()) {
+                return List.of();
+            }
+            List<app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine> matches =
+                new ArrayList<>();
+            for (StoredReservationAggregate agg : store.values()) {
+                StoredReservation r = agg.reservation();
+                if (!"PENDING".equals(r.status()) && !"CONFIRMED".equals(r.status())) {
+                    continue;
+                }
+                for (StoredReservationLine line : agg.lines()) {
+                    if ("ACTIVE".equals(line.status())
+                        && familyResourceIds.contains(line.resourceId())
+                        && line.startAt().isBefore(rangeEnd)
+                        && rangeStart.isBefore(line.endAt())) {
+                        matches.add(new app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine(
+                            r, line
+                        ));
+                    }
+                }
+            }
+            return List.copyOf(matches);
+        }
+
+        @Override
+        public <T> app.resourcehub.reservations.repository.structs.StoredForcedBlockOutcome<T>
+                executeManualBlockWithCanonicalLocks(
+            UUID rootResourceId,
+            List<UUID> familyResourceIds,
+            Instant rangeStart,
+            Instant rangeEnd,
+            boolean confirmForce,
+            String cancellationSource,
+            Instant updatedAt,
+            java.util.function.Supplier<T> blockCreator,
+            java.util.function.Function<T, UUID> blockIdExtractor
+        ) {
+            List<app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine> conflicts =
+                findActiveConflictingLines(familyResourceIds, rangeStart, rangeEnd);
+            if (!conflicts.isEmpty() && !confirmForce) {
+                return new app.resourcehub.reservations.repository.structs.StoredForcedBlockOutcome<>(
+                    null, true, conflicts, List.of()
+                );
+            }
+            T block = blockCreator.get();
+            UUID blockId = blockIdExtractor.apply(block);
+            if (conflicts.isEmpty()) {
+                return new app.resourcehub.reservations.repository.structs.StoredForcedBlockOutcome<>(
+                    block, false, List.of(), List.of()
+                );
+            }
+            List<UUID> resIds = conflicts.stream().map(c -> c.reservation().id()).distinct().toList();
+            List<app.resourcehub.reservations.repository.structs.StoredCancelledTransition> transitions =
+                new ArrayList<>();
+            for (UUID id : resIds) {
+                StoredReservationAggregate before = store.get(id);
+                StoredReservation h = before.reservation();
+                StoredReservation updatedHeader = new StoredReservation(
+                    h.id(), h.requesterId(), h.holderId(), h.originScope(), "CANCELLED",
+                    null, null, h.seriesId(), h.seriesOccurrenceIndex(),
+                    h.totalAmountMinor(), h.currencyCode(), h.paymentStatus(), h.attendanceStatus(),
+                    h.attendanceMarkedByUserId(), h.attendanceMarkedAt(), cancellationSource,
+                    blockId, h.version() + 1, h.createdAt(), updatedAt
+                );
+                List<StoredReservationLine> releasedLines = before.lines().stream()
+                    .map(line -> new StoredReservationLine(
+                        line.id(), line.reservationId(), line.lineNumber(),
+                        line.resourceId(), line.resourceRootId(), line.startAt(), line.endAt(),
+                        line.requestedUnits(), line.exclusive(),
+                        "ACTIVE".equals(line.status()) ? "RELEASED" : line.status(),
+                        line.lineAmountMinor(), line.currencyCode()
+                    ))
+                    .toList();
+                StoredReservationAggregate after = new StoredReservationAggregate(updatedHeader, releasedLines);
+                store.put(id, after);
+                transitions.add(new app.resourcehub.reservations.repository.structs.StoredCancelledTransition(
+                    before, after
+                ));
+            }
+            return new app.resourcehub.reservations.repository.structs.StoredForcedBlockOutcome<>(
+                block, false, conflicts, transitions
+            );
         }
 
         @Override

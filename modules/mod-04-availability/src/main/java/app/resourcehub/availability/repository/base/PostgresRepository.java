@@ -1,6 +1,7 @@
 package app.resourcehub.availability.repository.base;
 
 import app.resourcehub.availability.repository.structs.AvailabilityRepositoryException;
+import app.resourcehub.shared.repository.base.SharedTransactionContext;
 import java.sql.Connection;
 import java.sql.SQLException;
 import javax.sql.DataSource;
@@ -21,6 +22,18 @@ public abstract class PostgresRepository {
     }
 
     protected <T> T executeWithConnection(SqlWork<T> work, String operation) {
+        Object resource = SharedTransactionContext.currentResource();
+        if (resource instanceof Connection bound) {
+            try {
+                return work.execute(bound);
+            } catch (SQLException ex) {
+                throw new AvailabilityRepositoryException(
+                    "PostgreSQL failure during " + operation + ": " + ex.getMessage(),
+                    ex,
+                    ex.getSQLState()
+                );
+            }
+        }
         if (dataSource == null) {
             throw new AvailabilityRepositoryException("DataSource not configured for " + operation);
         }
