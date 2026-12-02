@@ -10,4 +10,7 @@ public record CreateTemporalBlockCommand(
     String externalCalendarEventId,
     String reason
 ) {
+    public boolean confirmForce() {
+        return forcedConfirmation;
+    }
 }

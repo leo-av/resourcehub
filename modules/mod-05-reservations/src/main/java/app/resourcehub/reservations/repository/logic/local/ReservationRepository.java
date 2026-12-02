@@ -108,6 +108,24 @@ public class ReservationRepository extends PostgresRepository {
         Map<UUID, Integer> capacityByResourceId,
         Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId
     ) {
+        return insertAggregateWithCanonicalLocks(
+            canonicalResourceRoots,
+            header,
+            lines,
+            capacityByResourceId,
+            hierarchyRelatedIdsByResourceId,
+            null
+        );
+    }
+
+    public StoredReservationAggregate insertAggregateWithCanonicalLocks(
+        List<UUID> canonicalResourceRoots,
+        StoredReservation header,
+        List<StoredReservationLine> lines,
+        Map<UUID, Integer> capacityByResourceId,
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId,
+        Runnable postLockValidator
+    ) {
         if (header == null || lines == null || lines.isEmpty()) {
             throw new ReservationsRepositoryException("Reservation aggregate requires header and at least one line");
         }
@@ -142,6 +160,15 @@ public class ReservationRepository extends PostgresRepository {
                         psLock.setString(1, key.toString());
                         psLock.execute();
                     }
+                }
+                if (postLockValidator != null) {
+                    app.resourcehub.shared.repository.base.SharedTransactionContext.executeWithBoundResource(
+                        conn,
+                        () -> {
+                            postLockValidator.run();
+                            return null;
+                        }
+                    );
                 }
                 if (hierarchyRelatedIdsByResourceId != null && !hierarchyRelatedIdsByResourceId.isEmpty()) {
                     try (PreparedStatement psHier = conn.prepareStatement(hierarchyOverlapSql)) {
@@ -1096,6 +1123,297 @@ public class ReservationRepository extends PostgresRepository {
                 conn.setAutoCommit(previousAutoCommit);
             }
         }, "ReservationRepository.cancelReservationsByPersonSessionWithCanonicalLock");
+    }
+
+    public List<app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine>
+        findActiveConflictingLines(
+            List<UUID> familyResourceIds,
+            Instant rangeStart,
+            Instant rangeEnd
+        ) {
+        if (familyResourceIds == null || familyResourceIds.isEmpty()) {
+            return List.of();
+        }
+        return executeWithConnection(
+            conn -> queryActiveConflictingLines(conn, familyResourceIds, rangeStart, rangeEnd),
+            "ReservationRepository.findActiveConflictingLines"
+        );
+    }
+
+    public <T> app.resourcehub.reservations.repository.structs.StoredForcedBlockOutcome<T>
+        executeManualBlockWithCanonicalLocks(
+            UUID rootResourceId,
+            List<UUID> familyResourceIds,
+            Instant rangeStart,
+            Instant rangeEnd,
+            boolean confirmForce,
+            String cancellationSource,
+            Instant updatedAt,
+            java.util.function.Supplier<T> blockCreator,
+            java.util.function.Function<T, UUID> blockIdExtractor
+        ) {
+        if (rootResourceId == null || familyResourceIds == null || familyResourceIds.isEmpty()
+            || rangeStart == null || rangeEnd == null || blockCreator == null || blockIdExtractor == null) {
+            throw new ReservationsRepositoryException("Manual block arguments must not be null or empty");
+        }
+        String discoverRootsSql = """
+            SELECT DISTINCT rl_all.resource_root_id
+            FROM reservations.reservation r
+            JOIN reservations.reservation_line rl_match ON rl_match.reservation_id = r.id
+            JOIN reservations.reservation_line rl_all ON rl_all.reservation_id = r.id
+            WHERE r.status IN ('PENDING', 'CONFIRMED')
+              AND rl_match.resource_id = ANY(?::uuid[])
+              AND rl_match.status = 'ACTIVE'
+              AND rl_all.status = 'ACTIVE'
+              AND tstzrange(rl_match.start_at, rl_match.end_at, '[)')
+                  && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+            """;
+        String advisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))";
+        String lockHeadersSql = "SELECT " + HEADER_COLUMNS + """
+            FROM reservations.reservation
+            WHERE id = ANY(?)
+            ORDER BY created_at ASC, id ASC
+            FOR UPDATE
+            """;
+        String findLinesSql = "SELECT " + LINE_COLUMNS + """
+            FROM reservations.reservation_line
+            WHERE reservation_id = ANY(?) AND status = 'ACTIVE'
+            ORDER BY reservation_id ASC, line_number ASC, id ASC
+            """;
+        String updateHeadersSql = """
+            UPDATE reservations.reservation
+            SET status = 'CANCELLED',
+                pending_reason = NULL,
+                expires_at = NULL,
+                cancellation_source = ?,
+                caused_by_block_id = ?,
+                version = version + 1,
+                updated_at = ?
+            WHERE id = ANY(?)
+            """ + "RETURNING " + HEADER_COLUMNS;
+        String releaseLinesSql = """
+            UPDATE reservations.reservation_line
+            SET status = 'RELEASED'
+            WHERE reservation_id = ANY(?) AND status = 'ACTIVE'
+            """ + "RETURNING " + LINE_COLUMNS;
+
+        return executeWithConnection(conn -> {
+            boolean previousAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                List<UUID> lockedRoots = List.of();
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    List<UUID> candidateRoots = new ArrayList<>();
+                    candidateRoots.add(rootResourceId);
+                    try (PreparedStatement psRoots = conn.prepareStatement(discoverRootsSql)) {
+                        psRoots.setArray(1, conn.createArrayOf("uuid", familyResourceIds.toArray()));
+                        psRoots.setTimestamp(2, Timestamp.from(rangeStart));
+                        psRoots.setTimestamp(3, Timestamp.from(rangeEnd));
+                        try (ResultSet rs = psRoots.executeQuery()) {
+                            while (rs.next()) {
+                                candidateRoots.add(rs.getObject(1, UUID.class));
+                            }
+                        }
+                    }
+                    List<UUID> sortedRoots = canonicalLockOrder(candidateRoots);
+                    try (PreparedStatement psLock = conn.prepareStatement(advisoryLockSql)) {
+                        for (UUID key : sortedRoots) {
+                            psLock.setString(1, key.toString());
+                            psLock.execute();
+                        }
+                    }
+                    List<UUID> verifiedRoots = new ArrayList<>();
+                    verifiedRoots.add(rootResourceId);
+                    try (PreparedStatement psVerify = conn.prepareStatement(discoverRootsSql)) {
+                        psVerify.setArray(1, conn.createArrayOf("uuid", familyResourceIds.toArray()));
+                        psVerify.setTimestamp(2, Timestamp.from(rangeStart));
+                        psVerify.setTimestamp(3, Timestamp.from(rangeEnd));
+                        try (ResultSet rs = psVerify.executeQuery()) {
+                            while (rs.next()) {
+                                verifiedRoots.add(rs.getObject(1, UUID.class));
+                            }
+                        }
+                    }
+                    List<UUID> sortedVerified = canonicalLockOrder(verifiedRoots);
+                    if (sortedRoots.containsAll(sortedVerified)) {
+                        lockedRoots = sortedRoots;
+                        break;
+                    }
+                    if (attempt < 2) {
+                        conn.rollback();
+                    } else {
+                        List<UUID> missingRoots = sortedVerified.stream()
+                            .filter(id -> !sortedRoots.contains(id))
+                            .toList();
+                        try (PreparedStatement psMissingLock = conn.prepareStatement(advisoryLockSql)) {
+                            for (UUID key : missingRoots) {
+                                psMissingLock.setString(1, key.toString());
+                                psMissingLock.execute();
+                            }
+                        }
+                        lockedRoots = sortedVerified;
+                    }
+                }
+
+                List<app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine> conflicts =
+                    queryActiveConflictingLines(conn, familyResourceIds, rangeStart, rangeEnd);
+                if (!conflicts.isEmpty() && !confirmForce) {
+                    conn.rollback();
+                    return new app.resourcehub.reservations.repository.structs.StoredForcedBlockOutcome<>(
+                        null, true, conflicts, List.of()
+                    );
+                }
+
+                T createdBlock = app.resourcehub.shared.repository.base.SharedTransactionContext
+                    .executeWithBoundResource(conn, blockCreator::get);
+                UUID blockId = blockIdExtractor.apply(createdBlock);
+
+                if (conflicts.isEmpty()) {
+                    conn.commit();
+                    return new app.resourcehub.reservations.repository.structs.StoredForcedBlockOutcome<>(
+                        createdBlock, false, List.of(), List.of()
+                    );
+                }
+
+                List<UUID> matchedIds = conflicts.stream()
+                    .map(c -> c.reservation().id())
+                    .distinct()
+                    .toList();
+                UUID[] idArray = matchedIds.toArray(UUID[]::new);
+                java.sql.Array sqlIds = conn.createArrayOf("uuid", idArray);
+                try {
+                    List<StoredReservation> beforeHeaders = new ArrayList<>(matchedIds.size());
+                    try (PreparedStatement psHeaders = conn.prepareStatement(lockHeadersSql)) {
+                        psHeaders.setArray(1, sqlIds);
+                        try (ResultSet rs = psHeaders.executeQuery()) {
+                            while (rs.next()) {
+                                beforeHeaders.add(mapHeader(rs));
+                            }
+                        }
+                    }
+                    Map<UUID, List<StoredReservationLine>> beforeLinesByRes = new LinkedHashMap<>();
+                    for (UUID id : matchedIds) {
+                        beforeLinesByRes.put(id, new ArrayList<>());
+                    }
+                    try (PreparedStatement psLines = conn.prepareStatement(findLinesSql)) {
+                        psLines.setArray(1, sqlIds);
+                        try (ResultSet rs = psLines.executeQuery()) {
+                            while (rs.next()) {
+                                StoredReservationLine line = mapLine(rs);
+                                List<StoredReservationLine> bucket = beforeLinesByRes.get(line.reservationId());
+                                if (bucket != null) {
+                                    bucket.add(line);
+                                }
+                            }
+                        }
+                    }
+
+                    Map<UUID, StoredReservation> afterHeadersByRes = new LinkedHashMap<>();
+                    try (PreparedStatement psUpdH = conn.prepareStatement(updateHeadersSql)) {
+                        psUpdH.setString(1, cancellationSource);
+                        setNullableUuid(psUpdH, 2, blockId);
+                        psUpdH.setTimestamp(3, Timestamp.from(updatedAt));
+                        psUpdH.setArray(4, sqlIds);
+                        try (ResultSet rs = psUpdH.executeQuery()) {
+                            while (rs.next()) {
+                                StoredReservation h = mapHeader(rs);
+                                afterHeadersByRes.put(h.id(), h);
+                            }
+                        }
+                    }
+
+                    Map<UUID, List<StoredReservationLine>> afterLinesByRes = new LinkedHashMap<>();
+                    for (UUID id : matchedIds) {
+                        afterLinesByRes.put(id, new ArrayList<>());
+                    }
+                    try (PreparedStatement psRelL = conn.prepareStatement(releaseLinesSql)) {
+                        psRelL.setArray(1, sqlIds);
+                        try (ResultSet rs = psRelL.executeQuery()) {
+                            while (rs.next()) {
+                                StoredReservationLine line = mapLine(rs);
+                                List<StoredReservationLine> bucket = afterLinesByRes.get(line.reservationId());
+                                if (bucket != null) {
+                                    bucket.add(line);
+                                }
+                            }
+                        }
+                    }
+
+                    List<StoredCancelledTransition> transitions = new ArrayList<>(beforeHeaders.size());
+                    for (StoredReservation beforeHeader : beforeHeaders) {
+                        UUID id = beforeHeader.id();
+                        StoredReservationAggregate beforeAgg = new StoredReservationAggregate(
+                            beforeHeader,
+                            List.copyOf(beforeLinesByRes.get(id))
+                        );
+                        List<StoredReservationLine> afterLines = afterLinesByRes.get(id).stream()
+                            .sorted(Comparator.comparingInt(StoredReservationLine::lineNumber))
+                            .toList();
+                        StoredReservationAggregate afterAgg = new StoredReservationAggregate(
+                            afterHeadersByRes.get(id),
+                            afterLines
+                        );
+                        transitions.add(new StoredCancelledTransition(beforeAgg, afterAgg));
+                    }
+                    conn.commit();
+                    return new app.resourcehub.reservations.repository.structs.StoredForcedBlockOutcome<>(
+                        createdBlock, false, conflicts, transitions
+                    );
+                } finally {
+                    sqlIds.free();
+                }
+            } catch (SQLException | RuntimeException ex) {
+                conn.rollback();
+                throw ex;
+            } finally {
+                conn.setAutoCommit(previousAutoCommit);
+            }
+        }, "ReservationRepository.executeManualBlockWithCanonicalLocks");
+    }
+
+    private static List<app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine>
+        queryActiveConflictingLines(
+            Connection conn,
+            List<UUID> familyResourceIds,
+            Instant rangeStart,
+            Instant rangeEnd
+        ) throws SQLException {
+        String sql = """
+            SELECT r.id, r.requester_id, r.holder_id, r.origin_scope, r.status, r.pending_reason, r.expires_at,
+                   r.series_id, r.series_occurrence_index, r.total_amount_minor, r.currency_code, r.payment_status,
+                   r.attendance_status, r.attendance_marked_by_user_id, r.attendance_marked_at,
+                   r.cancellation_source, r.caused_by_block_id, r.version, r.created_at, r.updated_at,
+                   rl.id AS line_id, rl.reservation_id AS line_reservation_id, rl.line_number,
+                   rl.resource_id, rl.resource_root_id, rl.start_at, rl.end_at, rl.requested_units,
+                   rl.is_exclusive, rl.status AS line_status, rl.line_amount_minor,
+                   rl.currency_code AS line_currency_code
+            FROM reservations.reservation_line rl
+            JOIN reservations.reservation r ON r.id = rl.reservation_id
+            WHERE rl.resource_id = ANY(?::uuid[])
+              AND rl.status = 'ACTIVE'
+              AND r.status IN ('PENDING', 'CONFIRMED')
+              AND tstzrange(rl.start_at, rl.end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+            ORDER BY r.created_at ASC, r.id ASC, rl.line_number ASC, rl.id ASC
+            """;
+        java.sql.Array sqlFamily = conn.createArrayOf("uuid", familyResourceIds.toArray(UUID[]::new));
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setArray(1, sqlFamily);
+            ps.setTimestamp(2, Timestamp.from(rangeStart));
+            ps.setTimestamp(3, Timestamp.from(rangeEnd));
+            try (ResultSet rs = ps.executeQuery()) {
+                List<app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine> items =
+                    new ArrayList<>();
+                while (rs.next()) {
+                    items.add(new app.resourcehub.reservations.repository.structs.StoredConflictingReservationLine(
+                        mapHeader(rs),
+                        mapAliasedAgendaLine(rs)
+                    ));
+                }
+                return List.copyOf(items);
+            }
+        } finally {
+            sqlFamily.free();
+        }
     }
 
     public Optional<StoredReservation> updateStatus(

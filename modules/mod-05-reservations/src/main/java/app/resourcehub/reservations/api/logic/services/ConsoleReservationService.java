@@ -2,13 +2,19 @@ package app.resourcehub.reservations.api.logic.services;
 
 import app.resourcehub.access.business.logic.instance.AuthorizationBusiness;
 import app.resourcehub.access.business.structs.AccessBusinessException;
+import app.resourcehub.availability.business.structs.CreateTemporalBlockCommand;
+import app.resourcehub.availability.business.structs.TemporalBlock;
 import app.resourcehub.reservations.business.B;
 import app.resourcehub.reservations.business.structs.BackOfficeReservation;
 import app.resourcehub.reservations.business.structs.BackOfficeReservationPage;
+import app.resourcehub.reservations.business.structs.BlockConflictPreview;
 import app.resourcehub.reservations.business.structs.CreateReservationCommand;
+import app.resourcehub.reservations.business.structs.ForcedManualBlockResult;
 import app.resourcehub.reservations.business.structs.ModifyReservationCommand;
+import app.resourcehub.reservations.business.structs.PreviewTemporalBlockCommand;
 import app.resourcehub.reservations.business.structs.Reservation;
 import app.resourcehub.reservations.business.structs.ReservationsBusinessException;
+import app.resourcehub.shared.api.structs.ErrorDetail;
 import app.resourcehub.shared.api.structs.InternalProblem;
 import app.resourcehub.shared.api.structs.PageResponse;
 import app.resourcehub.shared.api.structs.ResponseWrapper;
@@ -86,18 +92,92 @@ public class ConsoleReservationService {
         return ResponseWrapper.ok("OK", cancelled, correlationId, effectiveClock(clock).instant());
     }
 
+    public ResponseWrapper<BlockConflictPreview> previewBlockConflicts(
+        ActorContext actor,
+        UUID resourceId,
+        PreviewTemporalBlockCommand command,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        String correlationId = effectiveRequestId(requestId);
+        if (command == null) {
+            throw new ReservationsBusinessException(ErrorCode.VALIDATION_FAILED, "Request body must not be null");
+        }
+        BlockConflictPreview preview = B.blockOrchestrator().previewBlockConflicts(
+            actor,
+            resourceId,
+            command.startAt(),
+            command.endAt(),
+            correlationId
+        );
+        return ResponseWrapper.ok("OK", preview, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<ForcedManualBlockResult> createManualBlock(
+        ActorContext actor,
+        UUID resourceId,
+        CreateTemporalBlockCommand command,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        String correlationId = effectiveRequestId(requestId);
+        if (command == null) {
+            throw new ReservationsBusinessException(ErrorCode.VALIDATION_FAILED, "Request body must not be null");
+        }
+        ForcedManualBlockResult result = B.blockOrchestrator().executeManualBlock(
+            actor,
+            resourceId,
+            command,
+            correlationId
+        );
+        return ResponseWrapper.ok("OK", result, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<TemporalBlock> releaseBlock(
+        ActorContext actor,
+        UUID blockId,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        String correlationId = effectiveRequestId(requestId);
+        try {
+            TemporalBlock released = app.resourcehub.availability.business.B.rules().releaseBlock(blockId);
+            return ResponseWrapper.ok("OK", released, correlationId, effectiveClock(clock).instant());
+        } catch (app.resourcehub.availability.business.structs.AvailabilityBusinessException ex) {
+            throw new ReservationsBusinessException(ex.getErrorCode(), ex.getMessage());
+        }
+    }
+
     public InternalProblem toInternalProblem(SharedDomainException ex, String instancePath, String requestId) {
         ErrorCode code = ex.getErrorCode();
         int httpStatus = mapHttpStatus(code);
-        List<app.resourcehub.shared.api.structs.ErrorDetail> lineDetails =
-            ex instanceof ReservationsBusinessException resEx
-                ? resEx.getLineErrors().stream()
-                    .map(err -> new app.resourcehub.shared.api.structs.ErrorDetail(
+        List<ErrorDetail> details = List.of();
+        if (ex instanceof ReservationsBusinessException resEx) {
+            if (!resEx.getConflictDetails().isEmpty()) {
+                details = new java.util.ArrayList<>(resEx.getConflictDetails().size());
+                for (int i = 0; i < resEx.getConflictDetails().size(); i++) {
+                    var c = resEx.getConflictDetails().get(i);
+                    details.add(new ErrorDetail(
+                        "conflictingReservations[" + i + "]",
+                        "reservationId=" + c.reservationId()
+                            + ",resourceId=" + c.resourceId()
+                            + ",startAt=" + c.startAt()
+                            + ",endAt=" + c.endAt()
+                            + ",status=" + c.status()
+                    ));
+                }
+            } else if (!resEx.getLineErrors().isEmpty()) {
+                details = resEx.getLineErrors().stream()
+                    .map(err -> new ErrorDetail(
                         "lines[" + err.lineIndex() + "]",
                         err.message()
                     ))
-                    .toList()
-                : List.of();
+                    .toList();
+            }
+        }
         return new InternalProblem(
             URI.create("https://internal.resourcehub/problems/" + code.name().toLowerCase().replace('_', '-')),
             code.name(),
@@ -108,7 +188,7 @@ public class ConsoleReservationService {
             effectiveRequestId(requestId),
             null,
             List.of(),
-            lineDetails,
+            details,
             List.of()
         );
     }
@@ -139,6 +219,7 @@ public class ConsoleReservationService {
         }
         if (code == ErrorCode.BOOKING_CONFLICT
             || code == ErrorCode.BOOKING_CAPACITY_EXCEEDED
+            || code == ErrorCode.AVAILABILITY_ACTIVE_RESERVATIONS_CONFLICT
             || code == ErrorCode.ALREADY_EXISTS
             || code == ErrorCode.TRANSITION_NOT_ALLOWED) {
             return 409;
