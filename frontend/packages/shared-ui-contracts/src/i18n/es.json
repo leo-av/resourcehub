@@ -51,7 +51,10 @@
       "catalog": "Catálogo de Recursos",
       "schedules": "Horarios, Excepciones y Bloqueos",
       "assisted": "Reservas Asistidas",
+      "settings": "Parámetros",
       "audit": "Auditoría",
+      "platformOrgs": "Organizaciones",
+      "platformAudit": "Auditoría Plataforma",
       "logout": "Cerrar sesión"
     },
     "workspace": {
@@ -69,7 +72,17 @@
       "catalogHeading": "Tipos y Catálogo de Recursos (5 Naturalezas)",
       "schedulesHeading": "Horarios Semanales, Excepciones y Bloqueos Base",
       "assistedHeading": "Reservas Asistidas y Listado Hidratado",
+      "settingsHeading": "Parámetros Operativos de la Organización",
+      "settingsReadOnlyNotice": "Tu rol de gestor (MG) permite únicamente consultar los parámetros operativos; su edición está reservada a Administradores (AD).",
       "auditHeading": "Explorador de Auditoría Inmutable (0 PII)"
+    },
+    "platform": {
+      "heading": "Consola del Plano de Plataforma (ACT-PA)",
+      "hostGuardError": "El plano de plataforma solo es accesible desde el dominio exclusivo de plataforma (DTD-001).",
+      "orgsHeading": "Organizaciones y Aprovisionamiento Multi-Tenant",
+      "stepperHeading": "Detalle de Aprovisionamiento en 6 Pasos",
+      "resumeAction": "Reanudar aprovisionamiento",
+      "auditHeading": "Auditoría Global del Plano de Plataforma (0 PII)"
     }
   },
   "common": {
