@@ -102,6 +102,11 @@ public class AppCatalogService {
         if (code == ErrorCode.NOT_FOUND) {
             return 404;
         }
+        if (code == ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE
+            || code == ErrorCode.CATALOG_HIERARCHY_DEPTH_EXCEEDED
+            || code == ErrorCode.CATALOG_HIERARCHY_CYCLE_DETECTED) {
+            return 422;
+        }
         return 500;
     }
 

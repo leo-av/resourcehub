@@ -242,6 +242,119 @@ public class ResourceRepository extends PostgresRepository {
         }, "ResourceRepository.findByLinkedUserId");
     }
 
+    public List<StoredResource> findAncestors(String hierarchyPath, UUID excludeResourceId) {
+        String sql = BASE_SELECT
+            + " WHERE hierarchy_path @> ?::public.ltree AND id <> ? ORDER BY depth ASC, created_at ASC, id ASC";
+        return executeWithConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, hierarchyPath);
+                ps.setObject(2, excludeResourceId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<StoredResource> results = new ArrayList<>();
+                    while (rs.next()) {
+                        results.add(mapRow(rs));
+                    }
+                    return List.copyOf(results);
+                }
+            }
+        }, "ResourceRepository.findAncestors");
+    }
+
+    public List<StoredResource> findDescendants(String hierarchyPath, UUID excludeResourceId) {
+        String sql = BASE_SELECT
+            + " WHERE hierarchy_path <@ ?::public.ltree AND id <> ? ORDER BY depth ASC, created_at ASC, id ASC";
+        return executeWithConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, hierarchyPath);
+                ps.setObject(2, excludeResourceId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<StoredResource> results = new ArrayList<>();
+                    while (rs.next()) {
+                        results.add(mapRow(rs));
+                    }
+                    return List.copyOf(results);
+                }
+            }
+        }, "ResourceRepository.findDescendants");
+    }
+
+    public StoredResource updateHierarchySubtree(
+        UUID targetId,
+        UUID newParentId,
+        UUID newRootId,
+        String oldHierarchyPath,
+        String newHierarchyPath,
+        short oldDepth,
+        short newDepth,
+        Instant updatedAt
+    ) {
+        String updateDescendantsSql = """
+            UPDATE resources.resource
+            SET root_id = ?,
+                depth = (depth - ? + ?)::smallint,
+                hierarchy_path = text2ltree(?) || subpath(hierarchy_path, nlevel(text2ltree(?))),
+                updated_at = ?
+            WHERE id <> ?
+              AND hierarchy_path <@ ?::public.ltree
+            """;
+        String updateTargetSql = """
+            UPDATE resources.resource
+            SET parent_id = ?,
+                root_id = ?,
+                hierarchy_path = ?::public.ltree,
+                depth = ?,
+                updated_at = ?
+            WHERE id = ?
+            RETURNING id, resource_type_id, code, name, description, status, capacity,
+                      requires_approval, allow_professional_approval, parent_id, root_id,
+                      hierarchy_path::text AS hierarchy_path_text, depth, linked_user_id,
+                      created_at, updated_at
+            """;
+        return executeWithConnection(conn -> {
+            boolean previousAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement psDesc = conn.prepareStatement(updateDescendantsSql)) {
+                    psDesc.setObject(1, newRootId);
+                    psDesc.setShort(2, oldDepth);
+                    psDesc.setShort(3, newDepth);
+                    psDesc.setString(4, newHierarchyPath);
+                    psDesc.setString(5, oldHierarchyPath);
+                    psDesc.setTimestamp(6, Timestamp.from(updatedAt));
+                    psDesc.setObject(7, targetId);
+                    psDesc.setString(8, oldHierarchyPath);
+                    psDesc.executeUpdate();
+                }
+                StoredResource updatedTarget;
+                try (PreparedStatement psTarget = conn.prepareStatement(updateTargetSql)) {
+                    if (newParentId != null) {
+                        psTarget.setObject(1, newParentId);
+                    } else {
+                        psTarget.setNull(1, Types.OTHER);
+                    }
+                    psTarget.setObject(2, newRootId);
+                    psTarget.setString(3, newHierarchyPath);
+                    psTarget.setShort(4, newDepth);
+                    psTarget.setTimestamp(5, Timestamp.from(updatedAt));
+                    psTarget.setObject(6, targetId);
+                    try (ResultSet rs = psTarget.executeQuery()) {
+                        if (!rs.next()) {
+                            throw new SQLException("Resource not found: " + targetId);
+                        }
+                        updatedTarget = mapRow(rs);
+                    }
+                }
+                conn.commit();
+                return updatedTarget;
+            } catch (SQLException | RuntimeException ex) {
+                conn.rollback();
+                throw ex;
+            } finally {
+                conn.setAutoCommit(previousAutoCommit);
+            }
+        }, "ResourceRepository.updateHierarchySubtree");
+    }
+
     private static StoredResource mapRow(ResultSet rs) throws SQLException {
         return new StoredResource(
             rs.getObject("id", UUID.class),

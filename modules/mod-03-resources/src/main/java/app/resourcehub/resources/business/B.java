@@ -43,6 +43,19 @@ public final class B {
             linkedUserActiveChecker,
             futureOccupancyCheckPort
         );
+        resourceBusiness.registerMaxResourceDepthSupplier(() -> {
+            if (!app.resourcehub.platform.business.B.isInitialized()) {
+                return 3;
+            }
+            try {
+                return app.resourcehub.platform.business.B.orgSettings()
+                    .findCurrentOrgSettings()
+                    .map(settings -> (int) settings.maxResourceDepth())
+                    .orElse(3);
+            } catch (RuntimeException ex) {
+                return 3;
+            }
+        });
     }
 
     public static boolean isInitialized() {

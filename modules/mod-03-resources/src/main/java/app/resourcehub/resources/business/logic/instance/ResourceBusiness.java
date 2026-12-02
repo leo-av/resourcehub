@@ -3,6 +3,7 @@ package app.resourcehub.resources.business.logic.instance;
 import app.resourcehub.resources.business.structs.CatalogPage;
 import app.resourcehub.resources.business.structs.CatalogResource;
 import app.resourcehub.resources.business.structs.FutureOccupancyCheckPort;
+import app.resourcehub.resources.business.structs.ResourceHierarchyFamily;
 import app.resourcehub.resources.business.structs.ResourceStatus;
 import app.resourcehub.resources.business.structs.ResourcesBusinessException;
 import app.resourcehub.resources.repository.logic.local.ResourceRepository;
@@ -18,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 
 public class ResourceBusiness {
@@ -27,12 +29,14 @@ public class ResourceBusiness {
     private static final int MAX_DESCRIPTION_LENGTH = 1000;
     private static final int MAX_PAGE_SIZE = 100;
     private static final short ROOT_DEPTH = 1;
+    private static final int DEFAULT_MAX_RESOURCE_DEPTH = 3;
 
     private final ResourceRepository resourceRepository;
     private final ResourceTypeRepository resourceTypeRepository;
     private final Clock clock;
     private final Predicate<UUID> linkedUserActiveChecker;
     private volatile FutureOccupancyCheckPort futureOccupancyCheckPort;
+    private volatile IntSupplier maxResourceDepthSupplier = () -> DEFAULT_MAX_RESOURCE_DEPTH;
 
     public ResourceBusiness(
         ResourceRepository resourceRepository,
@@ -78,6 +82,12 @@ public class ResourceBusiness {
         this.futureOccupancyCheckPort = futureOccupancyCheckPort != null ? futureOccupancyCheckPort : (id, from) -> 0;
     }
 
+    public void registerMaxResourceDepthSupplier(IntSupplier maxResourceDepthSupplier) {
+        this.maxResourceDepthSupplier = maxResourceDepthSupplier != null
+            ? maxResourceDepthSupplier
+            : () -> DEFAULT_MAX_RESOURCE_DEPTH;
+    }
+
     public CatalogResource updateCapacity(UUID id, int newCapacity) {
         if (newCapacity < 1) {
             throw new ResourcesBusinessException(ErrorCode.VALIDATION_FAILED, "capacity must be >= 1");
@@ -95,7 +105,85 @@ public class ResourceBusiness {
         return mapToDomain(resourceRepository.updateCapacity(id, newCapacity, now));
     }
 
-    public CatalogResource createSimpleResource(
+    public CatalogResource updateParent(UUID id, UUID newParentId) {
+        if (id == null) {
+            throw new ResourcesBusinessException(ErrorCode.VALIDATION_FAILED, "resourceId must not be null");
+        }
+        StoredResource node = resourceRepository.findById(id)
+            .orElseThrow(() -> new ResourcesBusinessException(ErrorCode.NOT_FOUND, "Resource not found"));
+        List<StoredResource> descendants = resourceRepository.findDescendants(node.hierarchyPath(), node.id());
+
+        UUID newRootId;
+        short newDepth;
+        String newHierarchyPath;
+        if (newParentId == null) {
+            newRootId = node.id();
+            newDepth = ROOT_DEPTH;
+            newHierarchyPath = toLtreeNodeLabel(node.id());
+        } else {
+            if (newParentId.equals(node.id())) {
+                throw new ResourcesBusinessException(
+                    ErrorCode.CATALOG_HIERARCHY_CYCLE_DETECTED,
+                    "A resource cannot be its own parent"
+                );
+            }
+            StoredResource parent = resourceRepository.findById(newParentId)
+                .orElseThrow(() -> new ResourcesBusinessException(ErrorCode.NOT_FOUND, "Parent resource not found"));
+            boolean cycleDetected = descendants.stream().anyMatch(d -> d.id().equals(newParentId));
+            if (cycleDetected) {
+                throw new ResourcesBusinessException(
+                    ErrorCode.CATALOG_HIERARCHY_CYCLE_DETECTED,
+                    "Target parent belongs to descendant subtree of resource " + id
+                );
+            }
+            int maxDescendantDepth = descendants.stream()
+                .mapToInt(StoredResource::depth)
+                .max()
+                .orElse(node.depth());
+            int subtreeHeight = maxDescendantDepth - node.depth() + 1;
+            int maxAllowedDepth = resolveMaxResourceDepth();
+            if (parent.depth() + subtreeHeight > maxAllowedDepth) {
+                throw new ResourcesBusinessException(
+                    ErrorCode.CATALOG_HIERARCHY_DEPTH_EXCEEDED,
+                    "Hierarchy depth exceeds max_resource_depth (" + maxAllowedDepth + ")"
+                );
+            }
+            newRootId = parent.rootId();
+            newDepth = (short) (parent.depth() + 1);
+            newHierarchyPath = parent.hierarchyPath() + "." + toLtreeNodeLabel(node.id());
+        }
+
+        StoredResource updated = resourceRepository.updateHierarchySubtree(
+            node.id(),
+            newParentId,
+            newRootId,
+            node.hierarchyPath(),
+            newHierarchyPath,
+            node.depth(),
+            newDepth,
+            clock.instant()
+        );
+        return mapToDomain(updated);
+    }
+
+    public ResourceHierarchyFamily getHierarchyFamily(UUID resourceId) {
+        if (resourceId == null) {
+            throw new ResourcesBusinessException(ErrorCode.VALIDATION_FAILED, "resourceId must not be null");
+        }
+        StoredResource target = resourceRepository.findById(resourceId)
+            .orElseThrow(() -> new ResourcesBusinessException(ErrorCode.NOT_FOUND, "Resource not found"));
+        List<CatalogResource> ancestors = resourceRepository.findAncestors(target.hierarchyPath(), target.id())
+            .stream()
+            .map(ResourceBusiness::mapToDomain)
+            .toList();
+        List<CatalogResource> descendants = resourceRepository.findDescendants(target.hierarchyPath(), target.id())
+            .stream()
+            .map(ResourceBusiness::mapToDomain)
+            .toList();
+        return new ResourceHierarchyFamily(mapToDomain(target), ancestors, descendants);
+    }
+
+    public CatalogResource createResource(
         UUID resourceTypeId,
         String code,
         String name,
@@ -103,7 +191,8 @@ public class ResourceBusiness {
         int capacity,
         boolean requiresApproval,
         boolean allowProfessionalApproval,
-        UUID linkedUserId
+        UUID linkedUserId,
+        UUID parentId
     ) {
         if (resourceTypeId == null) {
             throw new ResourcesBusinessException(ErrorCode.VALIDATION_FAILED, "resourceTypeId must not be null");
@@ -143,7 +232,24 @@ public class ResourceBusiness {
         }
 
         UUID resourceId = UuidV7Utils.generate();
+        UUID rootId = resourceId;
         String hierarchyPath = toLtreeNodeLabel(resourceId);
+        short depth = ROOT_DEPTH;
+        if (parentId != null) {
+            StoredResource parent = resourceRepository.findById(parentId)
+                .orElseThrow(() -> new ResourcesBusinessException(ErrorCode.NOT_FOUND, "Parent resource not found"));
+            int maxAllowedDepth = resolveMaxResourceDepth();
+            depth = (short) (parent.depth() + 1);
+            if (depth > maxAllowedDepth) {
+                throw new ResourcesBusinessException(
+                    ErrorCode.CATALOG_HIERARCHY_DEPTH_EXCEEDED,
+                    "Hierarchy depth exceeds max_resource_depth (" + maxAllowedDepth + ")"
+                );
+            }
+            rootId = parent.rootId();
+            hierarchyPath = parent.hierarchyPath() + "." + hierarchyPath;
+        }
+
         Instant now = clock.instant();
         StoredResource stored = new StoredResource(
             resourceId,
@@ -155,10 +261,10 @@ public class ResourceBusiness {
             capacity,
             requiresApproval,
             allowProfessionalApproval,
-            null,
-            resourceId,
+            parentId,
+            rootId,
             hierarchyPath,
-            ROOT_DEPTH,
+            depth,
             linkedUserId,
             now,
             now
@@ -174,6 +280,34 @@ public class ResourceBusiness {
             }
             throw ex;
         }
+    }
+
+    public CatalogResource createSimpleResource(
+        UUID resourceTypeId,
+        String code,
+        String name,
+        String description,
+        int capacity,
+        boolean requiresApproval,
+        boolean allowProfessionalApproval,
+        UUID linkedUserId
+    ) {
+        return createResource(
+            resourceTypeId,
+            code,
+            name,
+            description,
+            capacity,
+            requiresApproval,
+            allowProfessionalApproval,
+            linkedUserId,
+            null
+        );
+    }
+
+    private int resolveMaxResourceDepth() {
+        int configured = maxResourceDepthSupplier.getAsInt();
+        return configured >= 1 ? configured : DEFAULT_MAX_RESOURCE_DEPTH;
     }
 
     public CatalogResource getResourceDescriptor(UUID resourceId) {

@@ -13,6 +13,7 @@ import app.resourcehub.availability.repository.structs.AvailabilityRepositoryExc
 import app.resourcehub.availability.repository.structs.StoredCalendarException;
 import app.resourcehub.availability.repository.structs.StoredTemporalBlock;
 import app.resourcehub.resources.business.structs.CatalogResource;
+import app.resourcehub.resources.business.structs.ResourceHierarchyFamily;
 import app.resourcehub.resources.business.structs.ResourceStatus;
 import app.resourcehub.shared.business.structs.ActorContext;
 import app.resourcehub.shared.business.structs.ErrorCode;
@@ -41,6 +42,7 @@ public class AvailabilityRulesBusiness {
     private final ScheduleBusiness scheduleBusiness;
     private final Function<UUID, CatalogResource> resourceLookup;
     private final Clock clock;
+    private volatile Function<UUID, ResourceHierarchyFamily> hierarchyFamilyLookup;
 
     public AvailabilityRulesBusiness(
         TemporalBlockRepository temporalBlockRepository,
@@ -92,6 +94,12 @@ public class AvailabilityRulesBusiness {
         if (clock == null) {
             throw new IllegalArgumentException("clock must not be null");
         }
+    }
+
+    public void registerHierarchyFamilyLookup(
+        Function<UUID, ResourceHierarchyFamily> hierarchyFamilyLookup
+    ) {
+        this.hierarchyFamilyLookup = hierarchyFamilyLookup;
     }
 
     public CalendarException registerException(
@@ -265,8 +273,8 @@ public class AvailabilityRulesBusiness {
                 "resourceId, range and orgContext must not be null"
             );
         }
-        CatalogResource resource = resourceLookup.apply(resourceId);
-        if (resource.status() != ResourceStatus.AVAILABLE) {
+        ResourceHierarchyFamily family = resolveHierarchyFamily(resourceId);
+        if (isSelfOrAncestorDisabled(family)) {
             return List.of();
         }
         return evaluateLevels4And3(resourceId, range, orgContext);
@@ -283,9 +291,9 @@ public class AvailabilityRulesBusiness {
                 "resourceId, range and orgContext must not be null"
             );
         }
-        // Nivel 1 de D-5: recurso DISABLED tiene 0 disponibilidad efectiva
-        CatalogResource resource = resourceLookup.apply(resourceId);
-        if (resource.status() != ResourceStatus.AVAILABLE) {
+        // Nivel 1 de D-5: recurso DISABLED (o cualquier ancestro DISABLED, RN-CAT-002/004) -> 0 disponibilidad
+        ResourceHierarchyFamily family = resolveHierarchyFamily(resourceId);
+        if (isSelfOrAncestorDisabled(family)) {
             return List.of();
         }
 
@@ -295,16 +303,18 @@ public class AvailabilityRulesBusiness {
             return List.of();
         }
 
-        // Nivel 2 de D-5: sustraccion de bloqueos temporales activos (prevalecen sobre Nivel 3 y Nivel 4)
-        List<StoredTemporalBlock> blocks = temporalBlockRepository.findActiveOverlapping(
-            resourceId,
-            range.startAt(),
-            range.endAt()
-        );
-        for (StoredTemporalBlock block : blocks) {
-            openWindows = subtractInterval(openWindows, new TimeInterval(block.startAt(), block.endAt()));
-            if (openWindows.isEmpty()) {
-                return List.of();
+        // Nivel 2 de D-5: bloqueos temporales activos en el recurso, ancestros o descendientes (RN-CAT-004)
+        for (UUID memberId : family.allMemberIds()) {
+            List<StoredTemporalBlock> blocks = temporalBlockRepository.findActiveOverlapping(
+                memberId,
+                range.startAt(),
+                range.endAt()
+            );
+            for (StoredTemporalBlock block : blocks) {
+                openWindows = subtractInterval(openWindows, new TimeInterval(block.startAt(), block.endAt()));
+                if (openWindows.isEmpty()) {
+                    return List.of();
+                }
             }
         }
         return openWindows;
@@ -317,11 +327,45 @@ public class AvailabilityRulesBusiness {
                 "resourceId and range must not be null"
             );
         }
-        return !temporalBlockRepository.findActiveOverlapping(
-            resourceId,
-            range.startAt(),
-            range.endAt()
-        ).isEmpty();
+        List<UUID> memberIds = resolveHierarchyMemberIds(resourceId);
+        for (UUID memberId : memberIds) {
+            if (!temporalBlockRepository.findActiveOverlapping(memberId, range.startAt(), range.endAt()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private ResourceHierarchyFamily resolveHierarchyFamily(UUID resourceId) {
+        Function<UUID, ResourceHierarchyFamily> lookup = hierarchyFamilyLookup;
+        if (lookup != null) {
+            ResourceHierarchyFamily family = lookup.apply(resourceId);
+            if (family != null) {
+                return family;
+            }
+        }
+        return new ResourceHierarchyFamily(resourceLookup.apply(resourceId), List.of(), List.of());
+    }
+
+    private List<UUID> resolveHierarchyMemberIds(UUID resourceId) {
+        Function<UUID, ResourceHierarchyFamily> lookup = hierarchyFamilyLookup;
+        if (lookup == null) {
+            return List.of(resourceId);
+        }
+        ResourceHierarchyFamily family = lookup.apply(resourceId);
+        return family != null ? family.allMemberIds() : List.of(resourceId);
+    }
+
+    private static boolean isSelfOrAncestorDisabled(ResourceHierarchyFamily family) {
+        if (family.target().status() != ResourceStatus.AVAILABLE) {
+            return true;
+        }
+        for (CatalogResource ancestor : family.ancestors()) {
+            if (ancestor.status() != ResourceStatus.AVAILABLE) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<TimeInterval> evaluateLevels4And3(

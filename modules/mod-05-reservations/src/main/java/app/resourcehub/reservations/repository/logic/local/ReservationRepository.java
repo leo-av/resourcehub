@@ -92,11 +92,35 @@ public class ReservationRepository extends PostgresRepository {
         List<StoredReservationLine> lines,
         Map<UUID, Integer> capacityByResourceId
     ) {
+        return insertAggregateWithCanonicalLocks(
+            canonicalResourceRoots,
+            header,
+            lines,
+            capacityByResourceId,
+            Map.of()
+        );
+    }
+
+    public StoredReservationAggregate insertAggregateWithCanonicalLocks(
+        List<UUID> canonicalResourceRoots,
+        StoredReservation header,
+        List<StoredReservationLine> lines,
+        Map<UUID, Integer> capacityByResourceId,
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId
+    ) {
         if (header == null || lines == null || lines.isEmpty()) {
             throw new ReservationsRepositoryException("Reservation aggregate requires header and at least one line");
         }
         List<UUID> sortedLockKeys = canonicalLockOrder(canonicalResourceRoots);
         String advisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))";
+        String hierarchyOverlapSql = """
+            SELECT 1
+            FROM reservations.reservation_line
+            WHERE resource_id = ANY(?::uuid[])
+              AND status = 'ACTIVE'
+              AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+            LIMIT 1
+            """;
         String overlapSql = """
             SELECT start_at, end_at, requested_units
             FROM reservations.reservation_line
@@ -117,6 +141,47 @@ public class ReservationRepository extends PostgresRepository {
                     for (UUID key : sortedLockKeys) {
                         psLock.setString(1, key.toString());
                         psLock.execute();
+                    }
+                }
+                if (hierarchyRelatedIdsByResourceId != null && !hierarchyRelatedIdsByResourceId.isEmpty()) {
+                    try (PreparedStatement psHier = conn.prepareStatement(hierarchyOverlapSql)) {
+                        for (int i = 0; i < lines.size(); i++) {
+                            StoredReservationLine line = lines.get(i);
+                            List<UUID> relatedIds = hierarchyRelatedIdsByResourceId.get(line.resourceId());
+                            if (relatedIds == null || relatedIds.isEmpty()) {
+                                continue;
+                            }
+                            for (int j = 0; j < i; j++) {
+                                StoredReservationLine prior = lines.get(j);
+                                if (relatedIds.contains(prior.resourceId())
+                                    && prior.startAt().isBefore(line.endAt())
+                                    && line.startAt().isBefore(prior.endAt())) {
+                                    conn.rollback();
+                                    throw new ReservationsRepositoryException(
+                                        "Hierarchy conflict detected on line " + i,
+                                        null,
+                                        "23P01",
+                                        i,
+                                        false
+                                    );
+                                }
+                            }
+                            psHier.setArray(1, conn.createArrayOf("uuid", relatedIds.toArray()));
+                            psHier.setTimestamp(2, Timestamp.from(line.startAt()));
+                            psHier.setTimestamp(3, Timestamp.from(line.endAt()));
+                            try (ResultSet rsHier = psHier.executeQuery()) {
+                                if (rsHier.next()) {
+                                    conn.rollback();
+                                    throw new ReservationsRepositoryException(
+                                        "Concurrent hierarchy conflict detected under canonical root lock on line " + i,
+                                        null,
+                                        "23P01",
+                                        i,
+                                        false
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 try (PreparedStatement psOverlap = conn.prepareStatement(overlapSql)) {
@@ -523,6 +588,51 @@ public class ReservationRepository extends PostgresRepository {
         }, "ReservationRepository.findActiveLinesOverlappingExcludingReservation");
     }
 
+    public List<StoredReservationLine> findActiveLinesOverlappingForResources(
+        List<UUID> resourceIds,
+        Instant rangeStart,
+        Instant rangeEnd,
+        UUID excludedReservationId
+    ) {
+        if (resourceIds == null || resourceIds.isEmpty()) {
+            return List.of();
+        }
+        String sql = excludedReservationId == null
+            ? "SELECT " + LINE_COLUMNS + """
+                FROM reservations.reservation_line
+                WHERE resource_id = ANY(?::uuid[])
+                  AND status = 'ACTIVE'
+                  AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+                ORDER BY start_at ASC, id ASC
+                """
+            : "SELECT " + LINE_COLUMNS + """
+                FROM reservations.reservation_line
+                WHERE resource_id = ANY(?::uuid[])
+                  AND status = 'ACTIVE'
+                  AND reservation_id <> ?
+                  AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+                ORDER BY start_at ASC, id ASC
+                """;
+        return executeWithConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                int idx = 1;
+                ps.setArray(idx++, conn.createArrayOf("uuid", resourceIds.toArray()));
+                if (excludedReservationId != null) {
+                    ps.setObject(idx++, excludedReservationId);
+                }
+                ps.setTimestamp(idx++, Timestamp.from(rangeStart));
+                ps.setTimestamp(idx, Timestamp.from(rangeEnd));
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<StoredReservationLine> results = new ArrayList<>();
+                    while (rs.next()) {
+                        results.add(mapLine(rs));
+                    }
+                    return List.copyOf(results);
+                }
+            }
+        }, "ReservationRepository.findActiveLinesOverlappingForResources");
+    }
+
     public Optional<StoredReservationAggregate> modifyAggregateWithCanonicalLocks(
         List<UUID> canonicalResourceRoots,
         UUID reservationId,
@@ -555,6 +665,7 @@ public class ReservationRepository extends PostgresRepository {
             expectedVersion,
             updatedAt,
             replacementLines,
+            Map.of(),
             Map.of()
         );
     }
@@ -567,11 +678,40 @@ public class ReservationRepository extends PostgresRepository {
         List<StoredReservationLine> replacementLines,
         Map<UUID, Integer> capacityByResourceId
     ) {
+        return modifyAggregateWithCanonicalLocks(
+            canonicalResourceRoots,
+            reservationId,
+            expectedVersion,
+            updatedAt,
+            replacementLines,
+            capacityByResourceId,
+            Map.of()
+        );
+    }
+
+    public Optional<StoredReservationAggregate> modifyAggregateWithCanonicalLocks(
+        List<UUID> canonicalResourceRoots,
+        UUID reservationId,
+        int expectedVersion,
+        Instant updatedAt,
+        List<StoredReservationLine> replacementLines,
+        Map<UUID, Integer> capacityByResourceId,
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId
+    ) {
         if (reservationId == null || replacementLines == null || replacementLines.isEmpty()) {
             throw new ReservationsRepositoryException("reservationId and replacementLines must not be null or empty");
         }
         List<UUID> sortedLockKeys = canonicalLockOrder(canonicalResourceRoots);
         String advisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))";
+        String hierarchyOverlapSql = """
+            SELECT 1
+            FROM reservations.reservation_line
+            WHERE resource_id = ANY(?::uuid[])
+              AND status = 'ACTIVE'
+              AND reservation_id <> ?
+              AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+            LIMIT 1
+            """;
         String overlapSql = """
             SELECT start_at, end_at, requested_units
             FROM reservations.reservation_line
@@ -613,6 +753,48 @@ public class ReservationRepository extends PostgresRepository {
                     for (UUID key : sortedLockKeys) {
                         psLock.setString(1, key.toString());
                         psLock.execute();
+                    }
+                }
+                if (hierarchyRelatedIdsByResourceId != null && !hierarchyRelatedIdsByResourceId.isEmpty()) {
+                    try (PreparedStatement psHier = conn.prepareStatement(hierarchyOverlapSql)) {
+                        for (int i = 0; i < replacementLines.size(); i++) {
+                            StoredReservationLine line = replacementLines.get(i);
+                            List<UUID> relatedIds = hierarchyRelatedIdsByResourceId.get(line.resourceId());
+                            if (relatedIds == null || relatedIds.isEmpty()) {
+                                continue;
+                            }
+                            for (int j = 0; j < i; j++) {
+                                StoredReservationLine prior = replacementLines.get(j);
+                                if (relatedIds.contains(prior.resourceId())
+                                    && prior.startAt().isBefore(line.endAt())
+                                    && line.startAt().isBefore(prior.endAt())) {
+                                    conn.rollback();
+                                    throw new ReservationsRepositoryException(
+                                        "Hierarchy conflict detected during modification on line " + i,
+                                        null,
+                                        "23P01",
+                                        i,
+                                        false
+                                    );
+                                }
+                            }
+                            psHier.setArray(1, conn.createArrayOf("uuid", relatedIds.toArray()));
+                            psHier.setObject(2, reservationId);
+                            psHier.setTimestamp(3, Timestamp.from(line.startAt()));
+                            psHier.setTimestamp(4, Timestamp.from(line.endAt()));
+                            try (ResultSet rsHier = psHier.executeQuery()) {
+                                if (rsHier.next()) {
+                                    conn.rollback();
+                                    throw new ReservationsRepositoryException(
+                                        "Concurrent hierarchy conflict detected under canonical lock on line " + i,
+                                        null,
+                                        "23P01",
+                                        i,
+                                        false
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 try (PreparedStatement psOverlap = conn.prepareStatement(overlapSql)) {

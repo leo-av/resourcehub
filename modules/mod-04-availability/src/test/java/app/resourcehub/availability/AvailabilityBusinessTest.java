@@ -17,6 +17,7 @@ import app.resourcehub.availability.repository.structs.StoredCalendarException;
 import app.resourcehub.availability.repository.structs.StoredRecurringSchedule;
 import app.resourcehub.availability.repository.structs.StoredTemporalBlock;
 import app.resourcehub.resources.business.structs.CatalogResource;
+import app.resourcehub.resources.business.structs.ResourceHierarchyFamily;
 import app.resourcehub.resources.business.structs.ResourceStatus;
 import app.resourcehub.shared.business.structs.ErrorCode;
 import app.resourcehub.shared.business.structs.OrganizationContext;
@@ -614,6 +615,77 @@ class AvailabilityBusinessTest {
             .isInstanceOf(AvailabilityBusinessException.class);
         assertThatThrownBy(() -> rulesBusiness.evaluateScheduleWithExceptions(RESOURCE_ID, dummyInterval, null))
             .isInstanceOf(AvailabilityBusinessException.class);
+    }
+
+    @Test
+    @DisplayName("TT-047 [PRU-01 / RN-CAT-004]: Propagacion padre-hijo de DISABLED y bloqueos temporales en MOD-04")
+    void tt047HierarchyBlockAndDisabledAncestorsContainment() {
+        UUID parentId = UUID.fromString("01936b00-0000-7000-8000-000000000701");
+        UUID childAId = UUID.fromString("01936b00-0000-7000-8000-000000000702");
+        UUID childBId = UUID.fromString("01936b00-0000-7000-8000-000000000703");
+        catalog.put(parentId, sampleResource(parentId, ResourceStatus.AVAILABLE));
+        catalog.put(childAId, sampleResource(childAId, ResourceStatus.AVAILABLE));
+        catalog.put(childBId, sampleResource(childBId, ResourceStatus.AVAILABLE));
+
+        WeeklyScheduleEntry monday = new WeeklyScheduleEntry(1, LocalTime.of(9, 0), LocalTime.of(15, 0), null, null);
+        scheduleBusiness.replaceWeeklySchedules(parentId, List.of(monday));
+        scheduleBusiness.replaceWeeklySchedules(childAId, List.of(monday));
+        scheduleBusiness.replaceWeeklySchedules(childBId, List.of(monday));
+
+        rulesBusiness.registerHierarchyFamilyLookup(id -> {
+            CatalogResource p = catalog.get(parentId);
+            CatalogResource a = catalog.get(childAId);
+            CatalogResource b = catalog.get(childBId);
+            if (parentId.equals(id)) {
+                return new ResourceHierarchyFamily(p, List.of(), List.of(a, b));
+            }
+            if (childAId.equals(id)) {
+                return new ResourceHierarchyFamily(a, List.of(p), List.of());
+            }
+            if (childBId.equals(id)) {
+                return new ResourceHierarchyFamily(b, List.of(p), List.of());
+            }
+            return new ResourceHierarchyFamily(catalog.get(id), List.of(), List.of());
+        });
+
+        Instant dayStart = Instant.parse("2026-11-30T08:00:00Z"); // 09:00 CET
+        Instant s10 = Instant.parse("2026-11-30T09:00:00Z"); // 10:00 CET
+        Instant e11 = Instant.parse("2026-11-30T10:00:00Z"); // 11:00 CET
+        Instant s12 = Instant.parse("2026-11-30T11:00:00Z"); // 12:00 CET
+        Instant e13 = Instant.parse("2026-11-30T12:00:00Z"); // 13:00 CET
+        Instant dayEnd = Instant.parse("2026-11-30T14:00:00Z"); // 15:00 CET
+        TimeInterval fullDay = new TimeInterval(dayStart, dayEnd);
+
+        // Bloqueo en padre [10:00, 11:00) bloquea a childA y childB
+        rulesBusiness.registerBlock(parentId, BlockOrigin.MAINTENANCE, s10, e11, false, null, "Cierre Pabellon", ADMIN_USER_ID);
+        assertThat(rulesBusiness.hasActiveBlockOverlapping(childAId, new TimeInterval(s10, e11))).isTrue();
+        assertThat(rulesBusiness.evaluateOpenWindows(childAId, fullDay, MADRID_ORG)).containsExactly(
+            new TimeInterval(dayStart, s10),
+            new TimeInterval(e11, dayEnd)
+        );
+        assertThat(rulesBusiness.evaluateOpenWindows(childBId, fullDay, MADRID_ORG)).containsExactly(
+            new TimeInterval(dayStart, s10),
+            new TimeInterval(e11, dayEnd)
+        );
+
+        // Bloqueo en childA [12:00, 13:00) bloquea tambien a parentId, dejando a childB libre en [12:00, 13:00)
+        rulesBusiness.registerBlock(childAId, BlockOrigin.MAINTENANCE, s12, e13, false, null, "Averia Pista A", ADMIN_USER_ID);
+        assertThat(rulesBusiness.hasActiveBlockOverlapping(parentId, new TimeInterval(s12, e13))).isTrue();
+        assertThat(rulesBusiness.hasActiveBlockOverlapping(childBId, new TimeInterval(s12, e13))).isFalse();
+        assertThat(rulesBusiness.evaluateOpenWindows(parentId, fullDay, MADRID_ORG)).containsExactly(
+            new TimeInterval(dayStart, s10),
+            new TimeInterval(e11, s12),
+            new TimeInterval(e13, dayEnd)
+        );
+        assertThat(rulesBusiness.evaluateOpenWindows(childBId, fullDay, MADRID_ORG)).containsExactly(
+            new TimeInterval(dayStart, s10),
+            new TimeInterval(e11, dayEnd)
+        );
+
+        // Padre DISABLED deshabilita evaluacion de schedule/openWindows en todos sus descendientes
+        catalog.put(parentId, sampleResource(parentId, ResourceStatus.DISABLED));
+        assertThat(rulesBusiness.evaluateScheduleWithExceptions(childAId, fullDay, MADRID_ORG)).isEmpty();
+        assertThat(rulesBusiness.evaluateOpenWindows(childAId, fullDay, MADRID_ORG)).isEmpty();
     }
 
     private static CatalogResource sampleResource(UUID id, ResourceStatus status) {

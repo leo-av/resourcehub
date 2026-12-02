@@ -1717,11 +1717,156 @@ class ReservationsBusinessTest {
         assertThat(reservationRepository.findMaxCommittedFutureUnits(coworkingId, e13)).isZero();
     }
 
+    @Test
+    @DisplayName("TT-047 [PRU-01 / RN-CAT-004 / AC-013]: contencion bidireccional padre-hijo y libertad entre hermanos")
+    void tt047BidirectionalHierarchyContentionAndSiblingIndependence() {
+        UUID pabellonId = UUID.fromString("01936b00-0000-7000-8000-000000000801");
+        UUID alaNorteId = UUID.fromString("01936b00-0000-7000-8000-000000000802");
+        UUID pistaAId = UUID.fromString("01936b00-0000-7000-8000-000000000803");
+        UUID pistaBId = UUID.fromString("01936b00-0000-7000-8000-000000000804");
+
+        catalog.put(pabellonId, sampleResource(pabellonId, ResourceStatus.AVAILABLE, 1, null, pabellonId, "r_pab", (short) 1));
+        catalog.put(alaNorteId, sampleResource(alaNorteId, ResourceStatus.AVAILABLE, 1, pabellonId, pabellonId, "r_pab.r_ala", (short) 2));
+        catalog.put(pistaAId, sampleResource(pistaAId, ResourceStatus.AVAILABLE, 1, alaNorteId, pabellonId, "r_pab.r_ala.r_a", (short) 3));
+        catalog.put(pistaBId, sampleResource(pistaBId, ResourceStatus.AVAILABLE, 1, alaNorteId, pabellonId, "r_pab.r_ala.r_b", (short) 3));
+
+        WeeklyScheduleEntry monday = new WeeklyScheduleEntry(1, LocalTime.of(9, 0), LocalTime.of(15, 0), null, null);
+        for (UUID id : List.of(pabellonId, alaNorteId, pistaAId, pistaBId)) {
+            scheduleBusiness.replaceWeeklySchedules(id, List.of(monday));
+        }
+
+        Function<UUID, app.resourcehub.resources.business.structs.ResourceHierarchyFamily> hierarchyLookup = id -> {
+            CatalogResource pab = catalog.get(pabellonId);
+            CatalogResource ala = catalog.get(alaNorteId);
+            CatalogResource pa = catalog.get(pistaAId);
+            CatalogResource pb = catalog.get(pistaBId);
+            if (pabellonId.equals(id)) {
+                return new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+                    pab, List.of(), List.of(ala, pa, pb)
+                );
+            }
+            if (alaNorteId.equals(id)) {
+                return new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+                    ala, List.of(pab), List.of(pa, pb)
+                );
+            }
+            if (pistaAId.equals(id)) {
+                return new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+                    pa, List.of(pab, ala), List.of()
+                );
+            }
+            if (pistaBId.equals(id)) {
+                return new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+                    pb, List.of(pab, ala), List.of()
+                );
+            }
+            return new app.resourcehub.resources.business.structs.ResourceHierarchyFamily(
+                catalogLookup.apply(id), List.of(), List.of()
+            );
+        };
+        rulesBusiness.registerHierarchyFamilyLookup(hierarchyLookup);
+        availabilityBusiness.registerHierarchyFamilyLookup(hierarchyLookup);
+        reservationBusiness.registerHierarchyFamilyLookup(hierarchyLookup);
+
+        Instant s10 = Instant.parse("2026-11-30T09:00:00Z"); // 10:00 CET
+        Instant e11 = Instant.parse("2026-11-30T10:00:00Z"); // 11:00 CET
+        Instant s12 = Instant.parse("2026-11-30T11:00:00Z"); // 12:00 CET
+        Instant e13 = Instant.parse("2026-11-30T12:00:00Z"); // 13:00 CET
+        Instant s13 = Instant.parse("2026-11-30T12:00:00Z");
+        Instant e14 = Instant.parse("2026-11-30T13:00:00Z");
+
+        // 1. Reservar hijo Pista-A [10:00, 11:00) -> CONFIRMED
+        Reservation resA = reservationBusiness.createReservation(
+            CLIENT_USER_1, new CreateReservationCommand(pistaAId, s10, e11, 1, null), MADRID_ORG
+        );
+        assertThat(resA.status()).isEqualTo(ReservationStatus.CONFIRMED);
+        assertThat(resA.lines().get(0).resourceRootId()).isEqualTo(pabellonId);
+
+        // 2. Hijo ocupado bloquea a ancestros (Pabellon, AlaNorte) pero deja libre a hermano Pista-B (AC-013)
+        assertThat(availabilityBusiness.calculateRemainingCapacity(pabellonId, new TimeInterval(s10, e11), MADRID_ORG)).isZero();
+        assertThat(availabilityBusiness.calculateRemainingCapacity(alaNorteId, new TimeInterval(s10, e11), MADRID_ORG)).isZero();
+        assertThat(availabilityBusiness.calculateRemainingCapacity(pistaBId, new TimeInterval(s10, e11), MADRID_ORG)).isEqualTo(1);
+
+        assertThatThrownBy(() -> reservationBusiness.createReservation(
+            CLIENT_USER_2, new CreateReservationCommand(pabellonId, s10, e11, 1, null), MADRID_ORG
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.BOOKING_CONFLICT);
+
+        assertThatThrownBy(() -> reservationBusiness.createReservation(
+            CLIENT_USER_2, new CreateReservationCommand(alaNorteId, s10, e11, 1, null), MADRID_ORG
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.BOOKING_CONFLICT);
+
+        Reservation resB = reservationBusiness.createReservation(
+            CLIENT_USER_2, new CreateReservationCommand(pistaBId, s10, e11, 1, null), MADRID_ORG
+        );
+        assertThat(resB.status()).isEqualTo(ReservationStatus.CONFIRMED);
+
+        // 3. Reservar padre Pabellon [12:00, 13:00) bloquea a descendientes (AlaNorte, Pista-A, Pista-B)
+        Reservation resParent = reservationBusiness.createReservation(
+            CLIENT_USER_1, new CreateReservationCommand(pabellonId, s12, e13, 1, null), MADRID_ORG
+        );
+        assertThat(resParent.status()).isEqualTo(ReservationStatus.CONFIRMED);
+        assertThat(availabilityBusiness.calculateRemainingCapacity(pistaAId, new TimeInterval(s12, e13), MADRID_ORG)).isZero();
+
+        assertThatThrownBy(() -> reservationBusiness.createReservation(
+            CLIENT_USER_2, new CreateReservationCommand(pistaAId, s12, e13, 1, null), MADRID_ORG
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.BOOKING_CONFLICT);
+
+        // 4. Reserva compuesta intentando [Pabellon, Pista-A] solapados -> BOOKING_CONFLICT intra-reserva; [Pista-A, Pista-B] -> OK
+        assertThatThrownBy(() -> reservationBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(List.of(
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(pabellonId, s13, e14, 1),
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(pistaAId, s13, e14, 1)
+            ), null),
+            MADRID_ORG,
+            "corr-hier-intra"
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.BOOKING_CONFLICT);
+
+        Reservation compositeSiblings = reservationBusiness.createReservation(
+            CLIENT_USER_1,
+            new CreateReservationCommand(List.of(
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(pistaAId, s13, e14, 1),
+                new app.resourcehub.reservations.business.structs.ReservationLineRequest(pistaBId, s13, e14, 1)
+            ), null),
+            MADRID_ORG,
+            "corr-hier-siblings"
+        );
+        assertThat(compositeSiblings.lines()).hasSize(2);
+
+        // 5. Padre DISABLED -> hijo Pista-A devuelve CATALOG_RESOURCE_NOT_BOOKABLE (500301)
+        catalog.put(pabellonId, sampleResource(pabellonId, ResourceStatus.DISABLED, 1, null, pabellonId, "r_pab", (short) 1));
+        assertThatThrownBy(() -> reservationBusiness.createReservation(
+            CLIENT_USER_1, new CreateReservationCommand(pistaAId, s13, e14, 1, null), MADRID_ORG
+        )).isInstanceOf(ReservationsBusinessException.class)
+            .extracting(ex -> ((ReservationsBusinessException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE);
+    }
+
     private static CatalogResource sampleResource(UUID id, ResourceStatus status) {
-        return sampleResource(id, status, 1);
+        return sampleResource(id, status, 1, null, id, "r_demo", (short) 0);
     }
 
     private static CatalogResource sampleResource(UUID id, ResourceStatus status, int capacity) {
+        return sampleResource(id, status, capacity, null, id, "r_demo", (short) 0);
+    }
+
+    private static CatalogResource sampleResource(
+        UUID id,
+        ResourceStatus status,
+        int capacity,
+        UUID parentId,
+        UUID rootId,
+        String hierarchyPath,
+        short depth
+    ) {
         return new CatalogResource(
             id,
             TYPE_ID,
@@ -1732,10 +1877,10 @@ class ReservationsBusinessTest {
             capacity,
             false,
             false,
-            null,
-            id,
-            "r_demo",
-            (short) 0,
+            parentId,
+            rootId,
+            hierarchyPath,
+            depth,
             null,
             FIXED_NOW,
             FIXED_NOW
@@ -1815,6 +1960,17 @@ class ReservationsBusinessTest {
             StoredReservation header,
             List<StoredReservationLine> lines,
             Map<UUID, Integer> capacityByResourceId
+        ) {
+            return insertAggregateWithCanonicalLocks(canonicalResourceRoots, header, lines);
+        }
+
+        @Override
+        public StoredReservationAggregate insertAggregateWithCanonicalLocks(
+            List<UUID> canonicalResourceRoots,
+            StoredReservation header,
+            List<StoredReservationLine> lines,
+            Map<UUID, Integer> capacityByResourceId,
+            Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId
         ) {
             return insertAggregateWithCanonicalLocks(canonicalResourceRoots, header, lines);
         }
@@ -1960,6 +2116,28 @@ class ReservationsBusinessTest {
         }
 
         @Override
+        public List<StoredReservationLine> findActiveLinesOverlappingForResources(
+            List<UUID> resourceIds,
+            Instant rangeStart,
+            Instant rangeEnd,
+            UUID excludedReservationId
+        ) {
+            if (resourceIds == null || resourceIds.isEmpty()) {
+                return List.of();
+            }
+            Set<UUID> targetSet = Set.copyOf(resourceIds);
+            return store.values().stream()
+                .flatMap(agg -> agg.lines().stream())
+                .filter(line -> "ACTIVE".equals(line.status())
+                    && (excludedReservationId == null || !line.reservationId().equals(excludedReservationId))
+                    && targetSet.contains(line.resourceId())
+                    && line.startAt().isBefore(rangeEnd)
+                    && rangeStart.isBefore(line.endAt()))
+                .sorted(Comparator.comparing(StoredReservationLine::startAt))
+                .toList();
+        }
+
+        @Override
         public Optional<StoredReservationAggregate> modifyAggregateWithCanonicalLocks(
             List<UUID> canonicalResourceRoots,
             UUID reservationId,
@@ -2002,6 +2180,25 @@ class ReservationsBusinessTest {
             Instant updatedAt,
             List<StoredReservationLine> replacementLines,
             Map<UUID, Integer> capacityByResourceId
+        ) {
+            return modifyAggregateWithCanonicalLocks(
+                canonicalResourceRoots,
+                reservationId,
+                expectedVersion,
+                updatedAt,
+                replacementLines
+            );
+        }
+
+        @Override
+        public Optional<StoredReservationAggregate> modifyAggregateWithCanonicalLocks(
+            List<UUID> canonicalResourceRoots,
+            UUID reservationId,
+            int expectedVersion,
+            Instant updatedAt,
+            List<StoredReservationLine> replacementLines,
+            Map<UUID, Integer> capacityByResourceId,
+            Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId
         ) {
             return modifyAggregateWithCanonicalLocks(
                 canonicalResourceRoots,

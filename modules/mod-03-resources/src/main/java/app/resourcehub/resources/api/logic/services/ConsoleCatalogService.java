@@ -9,6 +9,7 @@ import app.resourcehub.resources.business.structs.CreateResourceCommand;
 import app.resourcehub.resources.business.structs.CreateResourceTypeCommand;
 import app.resourcehub.resources.business.structs.PatchResourceCommand;
 import app.resourcehub.resources.business.structs.PatchResourceStatusCommand;
+import app.resourcehub.resources.business.structs.ResourceHierarchyFamily;
 import app.resourcehub.resources.business.structs.ResourceType;
 import app.resourcehub.resources.business.structs.ResourcesBusinessException;
 import app.resourcehub.shared.api.structs.InternalProblem;
@@ -76,7 +77,7 @@ public class ConsoleCatalogService {
         if (command == null) {
             throw new ResourcesBusinessException(ErrorCode.VALIDATION_FAILED, "Request body must not be null");
         }
-        CatalogResource created = B.resources().createSimpleResource(
+        CatalogResource created = B.resources().createResource(
             command.resourceTypeId(),
             command.code(),
             command.name(),
@@ -84,7 +85,8 @@ public class ConsoleCatalogService {
             command.capacity(),
             command.requiresApproval(),
             command.allowProfessionalApproval(),
-            command.linkedUserId()
+            command.linkedUserId(),
+            command.parentId()
         );
         return ResponseWrapper.ok("OK", created, effectiveRequestId(requestId), effectiveClock(clock).instant());
     }
@@ -112,13 +114,19 @@ public class ConsoleCatalogService {
         Clock clock
     ) {
         requireConsoleManagement(actor);
-        if (command == null || (command.capacity() == null && command.status() == null)) {
+        boolean hasParentUpdate = command != null
+            && (Boolean.TRUE.equals(command.clearParent()) || command.parentId() != null);
+        if (command == null || (command.capacity() == null && command.status() == null && !hasParentUpdate)) {
             throw new ResourcesBusinessException(
                 ErrorCode.VALIDATION_FAILED,
-                "PatchResourceCommand must specify capacity and/or status"
+                "PatchResourceCommand must specify capacity, status or hierarchy change"
             );
         }
         CatalogResource updated = null;
+        if (hasParentUpdate) {
+            UUID targetParent = Boolean.TRUE.equals(command.clearParent()) ? null : command.parentId();
+            updated = B.resources().updateParent(resourceId, targetParent);
+        }
         if (command.capacity() != null) {
             updated = B.resources().updateCapacity(resourceId, command.capacity());
         }
@@ -126,6 +134,17 @@ public class ConsoleCatalogService {
             updated = B.resources().transitionStatus(resourceId, command.status());
         }
         return ResponseWrapper.ok("OK", updated, effectiveRequestId(requestId), effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<ResourceHierarchyFamily> getHierarchyFamily(
+        ActorContext actor,
+        UUID resourceId,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        ResourceHierarchyFamily family = B.resources().getHierarchyFamily(resourceId);
+        return ResponseWrapper.ok("OK", family, effectiveRequestId(requestId), effectiveClock(clock).instant());
     }
 
     public ResponseWrapper<PageResponse<CatalogResource>> listResources(
@@ -194,7 +213,9 @@ public class ConsoleCatalogService {
             || code == ErrorCode.BOOKING_CAPACITY_EXCEEDED) {
             return 409;
         }
-        if (code == ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE) {
+        if (code == ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE
+            || code == ErrorCode.CATALOG_HIERARCHY_DEPTH_EXCEEDED
+            || code == ErrorCode.CATALOG_HIERARCHY_CYCLE_DETECTED) {
             return 422;
         }
         return 500;

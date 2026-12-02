@@ -65,6 +65,10 @@ public final class B {
         );
     }
 
+    public static boolean isInitialized() {
+        return organizationBusiness != null && orgSettingsBusiness != null;
+    }
+
     public static OrganizationBusiness organization() {
         if (organizationBusiness == null) {
             throw new IllegalStateException("B.init() has not been called");
