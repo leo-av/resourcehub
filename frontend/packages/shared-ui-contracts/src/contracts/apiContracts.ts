@@ -388,3 +388,110 @@ export interface ErrorCatalogEntry {
   createdAt: string;
   updatedAt: string;
 }
+
+export type OrganizationStatus = 'PROVISIONING' | 'ACTIVE' | 'SUSPENDED' | 'ARCHIVED';
+export type ProvisioningStepCode =
+  | 'CREATE_TENANT_DB'
+  | 'REGISTER_ORGANIZATION_CATALOG'
+  | 'RUN_TENANT_MIGRATIONS'
+  | 'CREATE_INITIAL_ADMIN'
+  | 'SEED_ORG_SETTINGS'
+  | 'FINALIZE_ACTIVE';
+export type ProvisioningStepStatus = 'PENDING' | 'COMPLETED' | 'FAILED';
+
+export interface PlatformLoginCommand {
+  email: string;
+  password: string;
+}
+
+export interface PlatformAuthTokenBundle {
+  tokenType: string;
+  accessToken: string;
+  expiresAt: string;
+  adminId: string;
+  actorType: ActorType;
+  actorRole: string;
+  operationalScope: OperationalScope;
+}
+
+export interface PlatformOrganization {
+  id: string;
+  slug: string;
+  name: string;
+  status: OrganizationStatus;
+  initialTimeZoneId: string;
+  dbHost: string;
+  dbPort: number;
+  dbName: string;
+  currentSchemaVersion: string;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt?: string;
+}
+
+export interface ProvisioningStepItem {
+  id: string;
+  organizationId: string;
+  stepOrder: number;
+  stepCode: ProvisioningStepCode;
+  status: ProvisioningStepStatus;
+  attemptCount: number;
+  lastErrorDetail?: string;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface PlatformOrganizationDetail {
+  organization: PlatformOrganization;
+  steps: ProvisioningStepItem[];
+}
+
+export interface CreatePlatformOrganizationCommand {
+  slug: string;
+  name: string;
+  initialTimeZoneId: string;
+  initialAdminAddress: string;
+  initialAdminDisplayName: string;
+  initialAdminSecret: string;
+}
+
+export interface PlatformAuditEntry {
+  id: string;
+  correlationId: string;
+  platformAdminId: string;
+  targetOrganizationId?: string;
+  operationCode: string;
+  outcome: AuditOutcome;
+  rejectionCategory?: string;
+  detailsJson: string;
+  occurredAt: string;
+}
+
+export interface OrganizationSettings {
+  singletonKey: boolean;
+  organizationId: string;
+  timeZoneId: string;
+  defaultCurrencyCode: string;
+  maxResourceDepth: number;
+  seriesMaxHorizonDays: number;
+  seriesMaxOccurrences: number;
+  waitlistMaxEntries: number;
+  waitlistOfferWindowMinutes: number;
+  approvalExpirationWindowHours: number;
+  attendanceAutoCompleteWindowHours: number;
+  allowStandardUserSpaceBooking: boolean;
+  updatedAt: string;
+}
+
+export interface UpdateOrganizationSettingsCommand {
+  timeZoneId: string;
+  defaultCurrencyCode: string;
+  maxResourceDepth: number;
+  seriesMaxHorizonDays: number;
+  seriesMaxOccurrences: number;
+  waitlistMaxEntries: number;
+  waitlistOfferWindowMinutes: number;
+  approvalExpirationWindowHours: number;
+  attendanceAutoCompleteWindowHours: number;
+  allowStandardUserSpaceBooking: boolean;
+}

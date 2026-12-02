@@ -21,3 +21,15 @@ export function assertCanMutateUsers(role: UserRole): void {
     ]);
   }
 }
+
+export function canMutateOrganizationSettings(role: UserRole): boolean {
+  return role === 'AD';
+}
+
+export function assertCanMutateOrganizationSettings(role: UserRole): void {
+  if (!canMutateOrganizationSettings(role)) {
+    throw new BackOfficeException(200004, 'rbac-settings-guard', [
+      { message: 'Solo los administradores (AD) pueden modificar parámetros globales de la organización.' },
+    ]);
+  }
+}

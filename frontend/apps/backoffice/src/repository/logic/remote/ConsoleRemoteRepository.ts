@@ -13,6 +13,7 @@ import type {
   LocalAuthCommand,
   LogoutCommand,
   ModifyReservationCommand,
+  OrganizationSettings,
   PageResponse,
   PatchConsoleUserCommand,
   PatchResourceStatusCommand,
@@ -22,6 +23,7 @@ import type {
   ResourceNature,
   ResourceType,
   TemporalBlock,
+  UpdateOrganizationSettingsCommand,
   UserManagement,
   UserProfile,
   WeeklyScheduleEntry,
@@ -256,6 +258,27 @@ export class ConsoleRemoteRepository extends RestRemoteRepository {
       'GET',
       `/api/v1/console/audit-logs?${params.toString()}`,
       undefined,
+      token
+    );
+  }
+
+  getOrganizationSettings(token: string): Promise<OrganizationSettings> {
+    return this.runConsole<OrganizationSettings>(
+      'GET',
+      '/api/v1/console/organization/settings',
+      undefined,
+      token
+    );
+  }
+
+  updateOrganizationSettings(
+    token: string,
+    command: UpdateOrganizationSettingsCommand
+  ): Promise<OrganizationSettings> {
+    return this.runConsole<OrganizationSettings>(
+      'PUT',
+      '/api/v1/console/organization/settings',
+      command,
       token
     );
   }

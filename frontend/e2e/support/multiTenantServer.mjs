@@ -233,6 +233,22 @@ function createTenantStore(slug, orgId, label) {
     },
   ];
 
+  const settings = {
+    singletonKey: true,
+    organizationId: orgId,
+    timeZoneId: 'Europe/Madrid',
+    defaultCurrencyCode: 'EUR',
+    maxResourceDepth: 3,
+    seriesMaxHorizonDays: 90,
+    seriesMaxOccurrences: 20,
+    waitlistMaxEntries: 10,
+    waitlistOfferWindowMinutes: 30,
+    approvalExpirationWindowHours: 24,
+    attendanceAutoCompleteWindowHours: 12,
+    allowStandardUserSpaceBooking: true,
+    updatedAt: '2026-12-01T10:00:00Z',
+  };
+
   return {
     slug,
     orgId,
@@ -244,6 +260,7 @@ function createTenantStore(slug, orgId, label) {
     reservationHistory,
     blocks,
     auditLogs,
+    settings,
     tokens: new Map(),
   };
 }
@@ -252,6 +269,112 @@ const stores = {
   'org-alfa': createTenantStore('org-alfa', '11111111-1111-1111-1111-', 'Organización Alfa'),
   'org-beta': createTenantStore('org-beta', '22222222-2222-2222-2222-', 'Organización Beta'),
 };
+
+const STEP_CODES = [
+  'CREATE_TENANT_DB',
+  'REGISTER_ORGANIZATION_CATALOG',
+  'RUN_TENANT_MIGRATIONS',
+  'CREATE_INITIAL_ADMIN',
+  'SEED_ORG_SETTINGS',
+  'FINALIZE_ACTIVE',
+];
+
+function buildSteps(orgId, failedStepIndex = -1) {
+  return STEP_CODES.map((stepCode, index) => {
+    const order = index + 1;
+    if (failedStepIndex >= 0 && index === failedStepIndex) {
+      return {
+        id: crypto.randomUUID(),
+        organizationId: orgId,
+        stepOrder: order,
+        stepCode,
+        status: 'FAILED',
+        attemptCount: 1,
+        lastErrorDetail: 'Timeout transitorio conectando al schema tenant',
+        startedAt: '2026-12-02T10:00:00Z',
+      };
+    }
+    if (failedStepIndex >= 0 && index > failedStepIndex) {
+      return {
+        id: crypto.randomUUID(),
+        organizationId: orgId,
+        stepOrder: order,
+        stepCode,
+        status: 'PENDING',
+        attemptCount: 0,
+      };
+    }
+    return {
+      id: crypto.randomUUID(),
+      organizationId: orgId,
+      stepOrder: order,
+      stepCode,
+      status: 'COMPLETED',
+      attemptCount: 1,
+      startedAt: '2026-12-01T10:00:00Z',
+      completedAt: '2026-12-01T10:00:05Z',
+    };
+  });
+}
+
+const platformStore = {
+  admin: {
+    id: '00000000-0000-0000-0000-000000000099',
+    email: 'pa@resourcehub.app',
+    password: 'Platform2026!',
+  },
+  tokens: new Map(),
+  organizations: [
+    {
+      id: stores['org-alfa'].orgId + '000000000001',
+      slug: 'org-alfa',
+      name: 'Organización Alfa',
+      status: 'ACTIVE',
+      initialTimeZoneId: 'Europe/Madrid',
+      dbHost: 'postgres-tenant',
+      dbPort: 5432,
+      dbName: 'rh_tenant_alfa',
+      currentSchemaVersion: 'V10',
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    },
+    {
+      id: stores['org-beta'].orgId + '000000000001',
+      slug: 'org-beta',
+      name: 'Organización Beta',
+      status: 'ACTIVE',
+      initialTimeZoneId: 'America/Mexico_City',
+      dbHost: 'postgres-tenant',
+      dbPort: 5432,
+      dbName: 'rh_tenant_beta',
+      currentSchemaVersion: 'V10',
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    },
+  ],
+  stepsByOrgId: new Map(),
+  auditLogs: [
+    {
+      id: crypto.randomUUID(),
+      correlationId: 'seed-plat-001',
+      platformAdminId: '00000000-0000-0000-0000-000000000099',
+      targetOrganizationId: stores['org-alfa'].orgId + '000000000001',
+      operationCode: 'ORGANIZATION_PROVISION',
+      outcome: 'ACCEPTED',
+      detailsJson: JSON.stringify({ slug: 'org-alfa' }),
+      occurredAt: '2026-12-01T10:00:05Z',
+    },
+  ],
+};
+
+for (const org of platformStore.organizations) {
+  platformStore.stepsByOrgId.set(org.id, buildSteps(org.id, -1));
+}
+
+function isPlatformRequest(req) {
+  const hostHeader = String(req.headers['x-resourcehub-tenant-host'] ?? req.headers.host ?? '').toLowerCase();
+  return hostHeader.startsWith('platform.');
+}
 
 function resolveTenant(req) {
   const hostHeader = String(req.headers['x-resourcehub-tenant-host'] ?? req.headers.host ?? '');
@@ -304,7 +427,6 @@ function getAuthSession(req, store) {
 async function handleApi(req, res, url) {
   const rawReqId = String(req.headers['x-request-id'] ?? '');
   const requestId = /^[A-Za-z0-9._-]{1,128}$/.test(rawReqId) ? rawReqId : crypto.randomUUID();
-  const store = resolveTenant(req);
   const method = req.method ?? 'GET';
   const pathname = url.pathname;
   if (method === 'GET' && url.searchParams.has('page')) {
@@ -313,6 +435,185 @@ async function handleApi(req, res, url) {
       return ko(res, 400, 100001, requestId, [{ field: 'page', message: 'El parámetro page debe ser >= 1' }]);
     }
   }
+
+  const isPlatformHostReq = isPlatformRequest(req);
+  const isPlatformPath =
+    pathname === '/api/v1/auth/login' ||
+    pathname.startsWith('/api/v1/organizations') ||
+    pathname === '/api/v1/audit-logs';
+
+  if (isPlatformHostReq && !isPlatformPath) {
+    return ko(res, 404, 300001, requestId, [
+      { message: 'El dominio de plataforma no expone rutas operacionales de tenant (DTD-001)' },
+    ]);
+  }
+  if (!isPlatformHostReq && isPlatformPath) {
+    return ko(res, 404, 300001, requestId, [
+      { message: 'Los endpoints de plataforma están aislados en platform.* (DTD-001)' },
+    ]);
+  }
+
+  if (isPlatformHostReq) {
+    if (pathname === '/api/v1/auth/login' && method === 'POST') {
+      const body = await readBody(req);
+      if (body.email !== platformStore.admin.email || body.password !== platformStore.admin.password) {
+        return ko(res, 401, 200002, requestId, [{ message: 'Credenciales de plataforma no válidas' }]);
+      }
+      const token = `platform-pa-${crypto.randomUUID()}`;
+      platformStore.tokens.set(token, {
+        token,
+        adminId: platformStore.admin.id,
+        actorType: 'PLATFORM_ADMIN',
+        actorRole: 'PA',
+        operationalScope: 'PLATFORM',
+      });
+      return ok(res, requestId, {
+        tokenType: 'Bearer',
+        accessToken: token,
+        expiresAt: '2026-12-03T00:00:00Z',
+        adminId: platformStore.admin.id,
+        actorType: 'PLATFORM_ADMIN',
+        actorRole: 'PA',
+        operationalScope: 'PLATFORM',
+      });
+    }
+
+    const authHeader = String(req.headers.authorization ?? '');
+    const platformToken = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    const platformSession = platformStore.tokens.get(platformToken);
+    if (!platformSession) {
+      return ko(res, 401, 200001, requestId, [{ message: 'Autenticación requerida de plataforma' }]);
+    }
+
+    if (pathname === '/api/v1/organizations' && method === 'GET') {
+      return ok(res, requestId, {
+        items: platformStore.organizations,
+        page: 1,
+        size: 50,
+        totalItems: platformStore.organizations.length,
+        totalPages: 1,
+      });
+    }
+
+    if (pathname === '/api/v1/organizations' && method === 'POST') {
+      const body = await readBody(req);
+      const duplicate = platformStore.organizations.some((o) => o.slug === body.slug);
+      if (duplicate) {
+        return ko(res, 409, 400101, requestId, [{ field: 'slug', message: 'Slug de organización ya registrado' }]);
+      }
+      const orgId = crypto.randomUUID();
+      const shouldFailStep = String(body.slug ?? '').includes('retry');
+      const status = shouldFailStep ? 'PROVISIONING' : 'ACTIVE';
+      const now = new Date().toISOString();
+      const org = {
+        id: orgId,
+        slug: body.slug,
+        name: body.name,
+        status,
+        initialTimeZoneId: body.initialTimeZoneId,
+        dbHost: 'postgres-tenant',
+        dbPort: 5432,
+        dbName: `rh_tenant_${String(body.slug).replace(/-/g, '_')}`,
+        currentSchemaVersion: shouldFailStep ? 'V7' : 'V10',
+        createdAt: now,
+        updatedAt: now,
+      };
+      const steps = buildSteps(orgId, shouldFailStep ? 2 : -1);
+      platformStore.organizations.unshift(org);
+      platformStore.stepsByOrgId.set(orgId, steps);
+      platformStore.auditLogs.unshift({
+        id: crypto.randomUUID(),
+        correlationId: requestId,
+        platformAdminId: platformSession.adminId,
+        targetOrganizationId: orgId,
+        operationCode: 'ORGANIZATION_PROVISION',
+        outcome: shouldFailStep ? 'REJECTED' : 'ACCEPTED',
+        detailsJson: JSON.stringify({ slug: org.slug, status }),
+        occurredAt: now,
+      });
+      return ok(res, requestId, { organization: org, steps }, 201);
+    }
+
+    const detailMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)$/);
+    if (detailMatch && method === 'GET') {
+      const orgId = decodeURIComponent(detailMatch[1]);
+      const org = platformStore.organizations.find((o) => o.id === orgId);
+      if (!org) return ko(res, 404, 300001, requestId, [{ message: 'Organización no encontrada' }]);
+      return ok(res, requestId, { organization: org, steps: platformStore.stepsByOrgId.get(orgId) ?? [] });
+    }
+
+    const resumeMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/resume-provisioning$/);
+    if (resumeMatch && method === 'POST') {
+      const orgId = decodeURIComponent(resumeMatch[1]);
+      const org = platformStore.organizations.find((o) => o.id === orgId);
+      if (!org) return ko(res, 404, 300001, requestId, [{ message: 'Organización no encontrada' }]);
+      const now = new Date().toISOString();
+      const updatedSteps = (platformStore.stepsByOrgId.get(orgId) ?? []).map((step) => ({
+        ...step,
+        status: 'COMPLETED',
+        attemptCount: step.status === 'COMPLETED' ? step.attemptCount : step.attemptCount + 1,
+        lastErrorDetail: undefined,
+        startedAt: step.startedAt ?? now,
+        completedAt: step.completedAt ?? now,
+      }));
+      platformStore.stepsByOrgId.set(orgId, updatedSteps);
+      org.status = 'ACTIVE';
+      org.currentSchemaVersion = 'V10';
+      org.updatedAt = now;
+      platformStore.auditLogs.unshift({
+        id: crypto.randomUUID(),
+        correlationId: requestId,
+        platformAdminId: platformSession.adminId,
+        targetOrganizationId: orgId,
+        operationCode: 'ORGANIZATION_PROVISION_RESUME',
+        outcome: 'ACCEPTED',
+        detailsJson: JSON.stringify({ slug: org.slug }),
+        occurredAt: now,
+      });
+      return ok(res, requestId, { organization: org, steps: updatedSteps });
+    }
+
+    const lifecycleMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/(suspend|reactivate|archive)$/);
+    if (lifecycleMatch && method === 'POST') {
+      const orgId = decodeURIComponent(lifecycleMatch[1]);
+      const action = lifecycleMatch[2];
+      const org = platformStore.organizations.find((o) => o.id === orgId);
+      if (!org) return ko(res, 404, 300001, requestId, [{ message: 'Organización no encontrada' }]);
+      const now = new Date().toISOString();
+      if (action === 'suspend') org.status = 'SUSPENDED';
+      else if (action === 'reactivate') org.status = 'ACTIVE';
+      else {
+        org.status = 'ARCHIVED';
+        org.archivedAt = now;
+      }
+      org.updatedAt = now;
+      platformStore.auditLogs.unshift({
+        id: crypto.randomUUID(),
+        correlationId: requestId,
+        platformAdminId: platformSession.adminId,
+        targetOrganizationId: orgId,
+        operationCode: `ORGANIZATION_${action.toUpperCase()}`,
+        outcome: 'ACCEPTED',
+        detailsJson: JSON.stringify({ slug: org.slug, status: org.status }),
+        occurredAt: now,
+      });
+      return ok(res, requestId, org);
+    }
+
+    if (pathname === '/api/v1/audit-logs' && method === 'GET') {
+      return ok(res, requestId, {
+        items: platformStore.auditLogs,
+        page: 1,
+        size: 50,
+        totalItems: platformStore.auditLogs.length,
+        totalPages: 1,
+      });
+    }
+
+    return ko(res, 404, 300001, requestId, [{ message: 'Endpoint de plataforma no encontrado' }]);
+  }
+
+  const store = resolveTenant(req);
 
   if (pathname === '/api/v1/app/auth/login' && method === 'POST') {
     const body = await readBody(req);
@@ -620,6 +921,54 @@ async function handleApi(req, res, url) {
   }
 
   // AMB-03 CONSOLE ENDPOINTS
+  if (pathname === '/api/v1/console/organization/settings' && method === 'GET') {
+    return ok(res, requestId, store.settings);
+  }
+  if (pathname === '/api/v1/console/organization/settings' && method === 'PUT') {
+    if (session.role !== 'AD') {
+      return ko(res, 403, 200004, requestId, [
+        { message: 'Solo las personas administradoras (AD) pueden modificar parámetros globales.' },
+      ]);
+    }
+    const body = await readBody(req);
+    store.settings = {
+      ...store.settings,
+      timeZoneId: body.timeZoneId ?? store.settings.timeZoneId,
+      defaultCurrencyCode: body.defaultCurrencyCode ?? store.settings.defaultCurrencyCode,
+      maxResourceDepth: body.maxResourceDepth ?? store.settings.maxResourceDepth,
+      seriesMaxHorizonDays: body.seriesMaxHorizonDays ?? store.settings.seriesMaxHorizonDays,
+      seriesMaxOccurrences: body.seriesMaxOccurrences ?? store.settings.seriesMaxOccurrences,
+      waitlistMaxEntries: body.waitlistMaxEntries ?? store.settings.waitlistMaxEntries,
+      waitlistOfferWindowMinutes: body.waitlistOfferWindowMinutes ?? store.settings.waitlistOfferWindowMinutes,
+      approvalExpirationWindowHours:
+        body.approvalExpirationWindowHours ?? store.settings.approvalExpirationWindowHours,
+      attendanceAutoCompleteWindowHours:
+        body.attendanceAutoCompleteWindowHours ?? store.settings.attendanceAutoCompleteWindowHours,
+      allowStandardUserSpaceBooking:
+        typeof body.allowStandardUserSpaceBooking === 'boolean'
+          ? body.allowStandardUserSpaceBooking
+          : store.settings.allowStandardUserSpaceBooking,
+      updatedAt: new Date().toISOString(),
+    };
+    store.auditLogs.unshift({
+      id: crypto.randomUUID(),
+      correlationId: requestId,
+      operationCode: 'ORG_SETTINGS_UPDATE',
+      targetEntityType: 'ORGANIZATION_SETTINGS',
+      targetEntityId: store.orgId,
+      actorType: 'USER',
+      requesterId: session.userId,
+      requesterSummary: { userId: session.userId, displayName: 'Admin', anonymized: false },
+      holderId: session.userId,
+      holderSummary: { userId: session.userId, displayName: 'Admin', anonymized: false },
+      actorRole: session.role,
+      operationalScope: 'AMB_03_MANAGEMENT',
+      outcome: 'ACCEPTED',
+      detailsJson: JSON.stringify({ timeZoneId: store.settings.timeZoneId }),
+      occurredAt: store.settings.updatedAt,
+    });
+    return ok(res, requestId, store.settings);
+  }
   if (pathname === '/api/v1/console/users' && method === 'GET') {
     return ok(res, requestId, { items: store.users, page: 1, size: 50, totalItems: store.users.length, totalPages: 1 });
   }
