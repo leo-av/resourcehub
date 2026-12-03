@@ -1,9 +1,12 @@
 package app.resourcehub.reservations.api.logic.services;
 
 import app.resourcehub.reservations.business.B;
+import app.resourcehub.reservations.business.structs.CreateRecurringSeriesCommand;
 import app.resourcehub.reservations.business.structs.CreateReservationCommand;
 import app.resourcehub.reservations.business.structs.EffectiveAvailability;
+import app.resourcehub.reservations.business.structs.ModifyRecurringSeriesCommand;
 import app.resourcehub.reservations.business.structs.ModifyReservationCommand;
+import app.resourcehub.reservations.business.structs.RecurringSeriesResult;
 import app.resourcehub.reservations.business.structs.Reservation;
 import app.resourcehub.reservations.business.structs.ReservationPage;
 import app.resourcehub.reservations.business.structs.ReservationsBusinessException;
@@ -103,6 +106,33 @@ public class AppReservationService {
         return ResponseWrapper.ok("OK", found, effectiveRequestId(requestId), effectiveClock(clock).instant());
     }
 
+    public ResponseWrapper<RecurringSeriesResult> createRecurringSeries(
+        ActorContext actor,
+        CreateRecurringSeriesCommand command,
+        OrganizationContext orgContext,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        RecurringSeriesResult created = B.series().createRecurringSeries(actor, command, orgContext, correlationId);
+        return ResponseWrapper.ok("OK", created, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<RecurringSeriesResult> modifyRecurringSeries(
+        ActorContext actor,
+        UUID seriesId,
+        ModifyRecurringSeriesCommand command,
+        OrganizationContext orgContext,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        RecurringSeriesResult updated = B.series().modifyRecurringSeries(
+            actor, seriesId, command, orgContext, correlationId
+        );
+        return ResponseWrapper.ok("OK", updated, correlationId, effectiveClock(clock).instant());
+    }
+
     public InternalProblem toInternalProblem(SharedDomainException ex, String instancePath, String requestId) {
         ErrorCode code = ex.getErrorCode();
         int httpStatus = mapHttpStatus(code);
@@ -167,7 +197,8 @@ public class AppReservationService {
         if (code == ErrorCode.CATALOG_RESOURCE_NOT_BOOKABLE
             || code == ErrorCode.AVAILABILITY_INVALID_INTERVAL
             || code == ErrorCode.AVAILABILITY_OUTSIDE_HOURS
-            || code == ErrorCode.AVAILABILITY_RESOURCE_BLOCKED) {
+            || code == ErrorCode.AVAILABILITY_RESOURCE_BLOCKED
+            || code == ErrorCode.BOOKING_SERIES_LIMIT_EXCEEDED) {
             return 422;
         }
         return 500;

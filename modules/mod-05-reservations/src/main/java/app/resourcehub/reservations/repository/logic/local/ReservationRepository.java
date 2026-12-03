@@ -26,14 +26,14 @@ import javax.sql.DataSource;
 
 public class ReservationRepository extends PostgresRepository {
 
-    private static final String HEADER_COLUMNS = """
+    static final String HEADER_COLUMNS = """
         id, requester_id, holder_id, origin_scope, status, pending_reason, expires_at,
         series_id, series_occurrence_index, total_amount_minor, currency_code, payment_status,
         attendance_status, attendance_marked_by_user_id, attendance_marked_at,
         cancellation_source, caused_by_block_id, version, created_at, updated_at
         """;
 
-    private static final String LINE_COLUMNS = """
+    static final String LINE_COLUMNS = """
         id, reservation_id, line_number, resource_id, resource_root_id,
         start_at, end_at, requested_units, is_exclusive, status, line_amount_minor, currency_code
         """;
@@ -396,7 +396,7 @@ public class ReservationRepository extends PostgresRepository {
         }, "ReservationRepository.findMaxCommittedFutureUnits");
     }
 
-    private static int peakOccupancyUnits(
+    static int peakOccupancyUnits(
         List<Instant> starts,
         List<Instant> ends,
         List<Integer> units,
@@ -1707,7 +1707,7 @@ public class ReservationRepository extends PostgresRepository {
         }
     }
 
-    private static void bindHeader(PreparedStatement ps, StoredReservation h) throws SQLException {
+    static void bindHeader(PreparedStatement ps, StoredReservation h) throws SQLException {
         ps.setObject(1, h.id());
         ps.setObject(2, h.requesterId());
         ps.setObject(3, h.holderId());
@@ -1734,7 +1734,7 @@ public class ReservationRepository extends PostgresRepository {
         ps.setTimestamp(20, Timestamp.from(h.updatedAt()));
     }
 
-    private static void bindLine(PreparedStatement ps, StoredReservationLine line) throws SQLException {
+    static void bindLine(PreparedStatement ps, StoredReservationLine line) throws SQLException {
         ps.setObject(1, line.id());
         ps.setObject(2, line.reservationId());
         ps.setShort(3, line.lineNumber());
@@ -1749,7 +1749,7 @@ public class ReservationRepository extends PostgresRepository {
         ps.setString(12, line.currencyCode());
     }
 
-    private static StoredReservation mapHeader(ResultSet rs) throws SQLException {
+    static StoredReservation mapHeader(ResultSet rs) throws SQLException {
         Timestamp expiresTs = rs.getTimestamp("expires_at");
         Timestamp attMarkedTs = rs.getTimestamp("attendance_marked_at");
         Integer occIndex = rs.getObject("series_occurrence_index", Integer.class);
@@ -1777,7 +1777,7 @@ public class ReservationRepository extends PostgresRepository {
         );
     }
 
-    private static StoredReservationLine mapLine(ResultSet rs) throws SQLException {
+    static StoredReservationLine mapLine(ResultSet rs) throws SQLException {
         return new StoredReservationLine(
             rs.getObject("id", UUID.class),
             rs.getObject("reservation_id", UUID.class),
@@ -1827,7 +1827,7 @@ public class ReservationRepository extends PostgresRepository {
         }
     }
 
-    private static List<StoredReservation> expireStalePendingTouchingRoots(
+    static List<StoredReservation> expireStalePendingTouchingRoots(
         Connection conn,
         List<UUID> sortedLockKeys,
         Instant referenceNow
