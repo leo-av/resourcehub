@@ -1,5 +1,6 @@
 package app.resourcehub.reservations.business;
 
+import app.resourcehub.reservations.business.logic.instance.ApprovalBusiness;
 import app.resourcehub.reservations.business.logic.instance.EffectiveAvailabilityBusiness;
 import app.resourcehub.reservations.business.logic.instance.ManualBlockOrchestratorBusiness;
 import app.resourcehub.reservations.business.logic.instance.ReservationBusiness;
@@ -21,6 +22,7 @@ public final class B {
     private static EffectiveAvailabilityBusiness availabilityBusiness;
     private static ReservationBusiness reservationBusiness;
     private static ManualBlockOrchestratorBusiness blockOrchestratorBusiness;
+    private static ApprovalBusiness approvalBusiness;
 
     private B() {
         throw new UnsupportedOperationException("Static XF business injector");
@@ -72,6 +74,28 @@ public final class B {
         > sessionCancelledListener,
         Consumer<ForcedBlockCancellationNotification> forcedBlockNotificationListener
     ) {
+        init(
+            clock,
+            resourceNatureLookup,
+            holderActiveChecker,
+            actorSummaryResolver,
+            sessionCancelledListener,
+            forcedBlockNotificationListener,
+            null
+        );
+    }
+
+    public static void init(
+        Clock clock,
+        Function<UUID, ResourceNature> resourceNatureLookup,
+        Predicate<UUID> holderActiveChecker,
+        Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver,
+        java.util.function.Consumer<
+            app.resourcehub.reservations.business.structs.SessionCancelledNotification
+        > sessionCancelledListener,
+        Consumer<ForcedBlockCancellationNotification> forcedBlockNotificationListener,
+        java.util.function.IntSupplier approvalExpirationWindowHoursLookup
+    ) {
         Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
         Function<UUID, CatalogResource> catalogLookup =
             resourceId -> app.resourcehub.resources.business.B.resources().getResourceDescriptor(resourceId);
@@ -79,7 +103,8 @@ public final class B {
         availabilityBusiness = new EffectiveAvailabilityBusiness(
             R.reservations(),
             app.resourcehub.availability.business.B::rules,
-            catalogLookup
+            catalogLookup,
+            effectiveClock
         );
         java.util.function.Supplier<app.resourcehub.traceability.business.logic.instance.ReservationHistoryBusiness>
             historySupplier = () -> app.resourcehub.traceability.business.B.isInitialized()
@@ -89,6 +114,10 @@ public final class B {
             auditSupplier = () -> app.resourcehub.traceability.business.B.isInitialized()
                 ? app.resourcehub.traceability.business.B.audit()
                 : null;
+        java.util.function.Supplier<app.resourcehub.events.business.logic.instance.OutboxPublisherBusiness>
+            outboxSupplier = () -> app.resourcehub.events.business.B.isInitialized()
+                ? app.resourcehub.events.business.B.outbox()
+                : null;
         reservationBusiness = new ReservationBusiness(
             R.reservations(),
             app.resourcehub.availability.business.B::schedules,
@@ -97,10 +126,23 @@ public final class B {
             effectiveClock,
             historySupplier,
             auditSupplier,
+            outboxSupplier,
             resourceNatureLookup,
             holderActiveChecker,
             actorSummaryResolver,
             sessionCancelledListener
+        );
+        if (approvalExpirationWindowHoursLookup != null) {
+            reservationBusiness.registerApprovalExpirationWindowHoursLookup(approvalExpirationWindowHoursLookup);
+        }
+        approvalBusiness = new ApprovalBusiness(
+            R.approvals(),
+            R.reservations(),
+            catalogLookup,
+            effectiveClock,
+            historySupplier,
+            auditSupplier,
+            outboxSupplier
         );
         blockOrchestratorBusiness = new ManualBlockOrchestratorBusiness(
             R.reservations(),
@@ -145,6 +187,13 @@ public final class B {
         return blockOrchestratorBusiness;
     }
 
+    public static ApprovalBusiness approvals() {
+        if (approvalBusiness == null) {
+            throw new IllegalStateException("B.init() has not been called");
+        }
+        return approvalBusiness;
+    }
+
     public static void terminate() {
         if (app.resourcehub.resources.business.B.isInitialized()) {
             app.resourcehub.resources.business.B.resources().registerFutureOccupancyCheckPort(null);
@@ -152,5 +201,6 @@ public final class B {
         availabilityBusiness = null;
         reservationBusiness = null;
         blockOrchestratorBusiness = null;
+        approvalBusiness = null;
     }
 }

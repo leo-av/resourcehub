@@ -1,13 +1,17 @@
 package app.resourcehub.reservations.api.logic.services;
 
 import app.resourcehub.reservations.business.B;
+import app.resourcehub.reservations.business.structs.ApproveReservationCommand;
 import app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand;
 import app.resourcehub.reservations.business.structs.ProfessionalAgenda;
 import app.resourcehub.reservations.business.structs.ProfessionalSessionCancelResult;
+import app.resourcehub.reservations.business.structs.RejectReservationCommand;
+import app.resourcehub.reservations.business.structs.Reservation;
 import app.resourcehub.shared.api.structs.InternalProblem;
 import app.resourcehub.shared.api.structs.ResponseWrapper;
 import app.resourcehub.shared.business.structs.ActorContext;
 import app.resourcehub.shared.business.structs.ErrorCode;
+import app.resourcehub.shared.business.structs.OrganizationContext;
 import app.resourcehub.shared.business.structs.SharedDomainException;
 import java.net.URI;
 import java.time.Clock;
@@ -39,6 +43,32 @@ public class WorkspaceAgendaService {
         ProfessionalSessionCancelResult result = B.reservations()
             .cancelProfessionalSession(actor, command, correlationId);
         return ResponseWrapper.ok("OK", result, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<Reservation> approveReservation(
+        ActorContext actor,
+        UUID reservationId,
+        ApproveReservationCommand command,
+        OrganizationContext orgContext,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        Reservation approved = B.approvals().approve(actor, reservationId, command, orgContext, correlationId);
+        return ResponseWrapper.ok("OK", approved, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<Reservation> rejectReservation(
+        ActorContext actor,
+        UUID reservationId,
+        RejectReservationCommand command,
+        OrganizationContext orgContext,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        Reservation rejected = B.approvals().reject(actor, reservationId, command, orgContext, correlationId);
+        return ResponseWrapper.ok("OK", rejected, correlationId, effectiveClock(clock).instant());
     }
 
     public InternalProblem toInternalProblem(SharedDomainException ex, String instancePath, String requestId) {

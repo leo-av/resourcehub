@@ -13,6 +13,7 @@ import app.resourcehub.resources.business.structs.ResourceStatus;
 import app.resourcehub.shared.business.structs.ErrorCode;
 import app.resourcehub.shared.business.structs.OrganizationContext;
 import app.resourcehub.shared.business.structs.TimeInterval;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,12 +26,22 @@ public class EffectiveAvailabilityBusiness {
     private final ReservationRepository reservationRepository;
     private final Supplier<AvailabilityRulesBusiness> rulesBusinessSupplier;
     private final Function<UUID, CatalogResource> resourceLookup;
+    private final Clock clock;
     private volatile Function<UUID, ResourceHierarchyFamily> hierarchyFamilyLookup;
 
     public EffectiveAvailabilityBusiness(
         ReservationRepository reservationRepository,
         Supplier<AvailabilityRulesBusiness> rulesBusinessSupplier,
         Function<UUID, CatalogResource> resourceLookup
+    ) {
+        this(reservationRepository, rulesBusinessSupplier, resourceLookup, Clock.systemUTC());
+    }
+
+    public EffectiveAvailabilityBusiness(
+        ReservationRepository reservationRepository,
+        Supplier<AvailabilityRulesBusiness> rulesBusinessSupplier,
+        Function<UUID, CatalogResource> resourceLookup,
+        Clock clock
     ) {
         if (reservationRepository == null) {
             throw new IllegalArgumentException("reservationRepository must not be null");
@@ -44,6 +55,7 @@ public class EffectiveAvailabilityBusiness {
         this.reservationRepository = reservationRepository;
         this.rulesBusinessSupplier = rulesBusinessSupplier;
         this.resourceLookup = resourceLookup;
+        this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
     public void registerHierarchyFamilyLookup(
@@ -165,10 +177,12 @@ public class EffectiveAvailabilityBusiness {
         Instant rangeEnd
     ) {
         CatalogResource resource = family.target();
+        Instant now = clock.instant();
         List<StoredReservationLine> ownLines = reservationRepository.findActiveLinesOverlapping(
             resource.id(),
             rangeStart,
-            rangeEnd
+            rangeEnd,
+            now
         );
         List<UUID> relatedIds = family.relatedIds();
         if (relatedIds.isEmpty()) {
@@ -178,7 +192,8 @@ public class EffectiveAvailabilityBusiness {
             relatedIds,
             rangeStart,
             rangeEnd,
-            null
+            null,
+            now
         );
         if (relatedLines.isEmpty()) {
             return ownLines;

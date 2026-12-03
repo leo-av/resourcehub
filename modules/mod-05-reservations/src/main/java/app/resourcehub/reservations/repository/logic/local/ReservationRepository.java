@@ -3,6 +3,8 @@ package app.resourcehub.reservations.repository.logic.local;
 import app.resourcehub.reservations.repository.base.PostgresRepository;
 import app.resourcehub.reservations.repository.structs.ReservationsRepositoryException;
 import app.resourcehub.reservations.repository.structs.StoredCancelledTransition;
+import app.resourcehub.reservations.repository.structs.StoredInsertWithInlineExpirationOutcome;
+import app.resourcehub.reservations.repository.structs.StoredModifyWithInlineExpirationOutcome;
 import app.resourcehub.reservations.repository.structs.StoredReservation;
 import app.resourcehub.reservations.repository.structs.StoredReservationAggregate;
 import app.resourcehub.reservations.repository.structs.StoredReservationLine;
@@ -34,6 +36,12 @@ public class ReservationRepository extends PostgresRepository {
     private static final String LINE_COLUMNS = """
         id, reservation_id, line_number, resource_id, resource_root_id,
         start_at, end_at, requested_units, is_exclusive, status, line_amount_minor, currency_code
+        """;
+
+    private static final String RL_LINE_COLUMNS = """
+        rl.id, rl.reservation_id, rl.line_number, rl.resource_id, rl.resource_root_id,
+        rl.start_at, rl.end_at, rl.requested_units, rl.is_exclusive, rl.status,
+        rl.line_amount_minor, rl.currency_code
         """;
 
     public ReservationRepository() {
@@ -118,12 +126,65 @@ public class ReservationRepository extends PostgresRepository {
         );
     }
 
+    public StoredInsertWithInlineExpirationOutcome insertAggregateWithCanonicalLocksAndExpiration(
+        List<UUID> canonicalResourceRoots,
+        StoredReservation header,
+        List<StoredReservationLine> lines,
+        Map<UUID, Integer> capacityByResourceId,
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId,
+        Instant referenceNow,
+        Runnable postLockValidator
+    ) {
+        if (!hasDataSource()) {
+            return new StoredInsertWithInlineExpirationOutcome(
+                insertAggregateWithCanonicalLocks(
+                    canonicalResourceRoots,
+                    header,
+                    lines,
+                    capacityByResourceId,
+                    hierarchyRelatedIdsByResourceId,
+                    postLockValidator
+                ),
+                List.of()
+            );
+        }
+        return insertAggregateInternal(
+            canonicalResourceRoots,
+            header,
+            lines,
+            capacityByResourceId,
+            hierarchyRelatedIdsByResourceId,
+            referenceNow,
+            postLockValidator
+        );
+    }
+
     public StoredReservationAggregate insertAggregateWithCanonicalLocks(
         List<UUID> canonicalResourceRoots,
         StoredReservation header,
         List<StoredReservationLine> lines,
         Map<UUID, Integer> capacityByResourceId,
         Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId,
+        Runnable postLockValidator
+    ) {
+        return insertAggregateInternal(
+            canonicalResourceRoots,
+            header,
+            lines,
+            capacityByResourceId,
+            hierarchyRelatedIdsByResourceId,
+            null,
+            postLockValidator
+        ).aggregate();
+    }
+
+    private StoredInsertWithInlineExpirationOutcome insertAggregateInternal(
+        List<UUID> canonicalResourceRoots,
+        StoredReservation header,
+        List<StoredReservationLine> lines,
+        Map<UUID, Integer> capacityByResourceId,
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId,
+        Instant referenceNow,
         Runnable postLockValidator
     ) {
         if (header == null || lines == null || lines.isEmpty()) {
@@ -161,6 +222,9 @@ public class ReservationRepository extends PostgresRepository {
                         psLock.execute();
                     }
                 }
+                List<StoredReservation> expiredInline = referenceNow != null
+                    ? expireStalePendingTouchingRoots(conn, sortedLockKeys, referenceNow)
+                    : List.of();
                 if (postLockValidator != null) {
                     app.resourcehub.shared.repository.base.SharedTransactionContext.executeWithBoundResource(
                         conn,
@@ -287,7 +351,10 @@ public class ReservationRepository extends PostgresRepository {
                     }
                 }
                 conn.commit();
-                return new StoredReservationAggregate(header, List.copyOf(lines));
+                return new StoredInsertWithInlineExpirationOutcome(
+                    new StoredReservationAggregate(header, List.copyOf(lines)),
+                    expiredInline
+                );
             } catch (SQLException | RuntimeException ex) {
                 conn.rollback();
                 throw ex;
@@ -561,18 +628,43 @@ public class ReservationRepository extends PostgresRepository {
         Instant rangeStart,
         Instant rangeEnd
     ) {
-        String sql = "SELECT " + LINE_COLUMNS + """
-            FROM reservations.reservation_line
-            WHERE resource_id = ?
-              AND status = 'ACTIVE'
-              AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
-            ORDER BY start_at ASC, id ASC
+        return queryActiveLinesOverlapping(resourceId, rangeStart, rangeEnd, null);
+    }
+
+    public List<StoredReservationLine> findActiveLinesOverlapping(
+        UUID resourceId,
+        Instant rangeStart,
+        Instant rangeEnd,
+        Instant referenceNow
+    ) {
+        if (!hasDataSource()) {
+            return findActiveLinesOverlapping(resourceId, rangeStart, rangeEnd);
+        }
+        return queryActiveLinesOverlapping(resourceId, rangeStart, rangeEnd, referenceNow);
+    }
+
+    private List<StoredReservationLine> queryActiveLinesOverlapping(
+        UUID resourceId,
+        Instant rangeStart,
+        Instant rangeEnd,
+        Instant referenceNow
+    ) {
+        String sql = "SELECT " + RL_LINE_COLUMNS + """
+            FROM reservations.reservation_line rl
+            JOIN reservations.reservation r ON r.id = rl.reservation_id
+            WHERE rl.resource_id = ?
+              AND rl.status = 'ACTIVE'
+              AND (?::timestamptz IS NULL OR r.status <> 'PENDING' OR r.expires_at > ?::timestamptz)
+              AND tstzrange(rl.start_at, rl.end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+            ORDER BY rl.start_at ASC, rl.id ASC
             """;
         return executeWithConnection(conn -> {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setObject(1, resourceId);
-                ps.setTimestamp(2, Timestamp.from(rangeStart));
-                ps.setTimestamp(3, Timestamp.from(rangeEnd));
+                setNullableTimestamp(ps, 2, referenceNow);
+                setNullableTimestamp(ps, 3, referenceNow);
+                ps.setTimestamp(4, Timestamp.from(rangeStart));
+                ps.setTimestamp(5, Timestamp.from(rangeEnd));
                 try (ResultSet rs = ps.executeQuery()) {
                     List<StoredReservationLine> results = new ArrayList<>();
                     while (rs.next()) {
@@ -590,20 +682,53 @@ public class ReservationRepository extends PostgresRepository {
         Instant rangeEnd,
         UUID excludedReservationId
     ) {
-        String sql = "SELECT " + LINE_COLUMNS + """
-            FROM reservations.reservation_line
-            WHERE resource_id = ?
-              AND status = 'ACTIVE'
-              AND reservation_id <> ?
-              AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
-            ORDER BY start_at ASC, id ASC
+        return queryActiveLinesOverlappingExcludingReservation(
+            resourceId, rangeStart, rangeEnd, excludedReservationId, null
+        );
+    }
+
+    public List<StoredReservationLine> findActiveLinesOverlappingExcludingReservation(
+        UUID resourceId,
+        Instant rangeStart,
+        Instant rangeEnd,
+        UUID excludedReservationId,
+        Instant referenceNow
+    ) {
+        if (!hasDataSource()) {
+            return findActiveLinesOverlappingExcludingReservation(
+                resourceId, rangeStart, rangeEnd, excludedReservationId
+            );
+        }
+        return queryActiveLinesOverlappingExcludingReservation(
+            resourceId, rangeStart, rangeEnd, excludedReservationId, referenceNow
+        );
+    }
+
+    private List<StoredReservationLine> queryActiveLinesOverlappingExcludingReservation(
+        UUID resourceId,
+        Instant rangeStart,
+        Instant rangeEnd,
+        UUID excludedReservationId,
+        Instant referenceNow
+    ) {
+        String sql = "SELECT " + RL_LINE_COLUMNS + """
+            FROM reservations.reservation_line rl
+            JOIN reservations.reservation r ON r.id = rl.reservation_id
+            WHERE rl.resource_id = ?
+              AND rl.status = 'ACTIVE'
+              AND rl.reservation_id <> ?
+              AND (?::timestamptz IS NULL OR r.status <> 'PENDING' OR r.expires_at > ?::timestamptz)
+              AND tstzrange(rl.start_at, rl.end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+            ORDER BY rl.start_at ASC, rl.id ASC
             """;
         return executeWithConnection(conn -> {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setObject(1, resourceId);
                 ps.setObject(2, excludedReservationId);
-                ps.setTimestamp(3, Timestamp.from(rangeStart));
-                ps.setTimestamp(4, Timestamp.from(rangeEnd));
+                setNullableTimestamp(ps, 3, referenceNow);
+                setNullableTimestamp(ps, 4, referenceNow);
+                ps.setTimestamp(5, Timestamp.from(rangeStart));
+                ps.setTimestamp(6, Timestamp.from(rangeEnd));
                 try (ResultSet rs = ps.executeQuery()) {
                     List<StoredReservationLine> results = new ArrayList<>();
                     while (rs.next()) {
@@ -621,24 +746,57 @@ public class ReservationRepository extends PostgresRepository {
         Instant rangeEnd,
         UUID excludedReservationId
     ) {
+        return queryActiveLinesOverlappingForResources(
+            resourceIds, rangeStart, rangeEnd, excludedReservationId, null
+        );
+    }
+
+    public List<StoredReservationLine> findActiveLinesOverlappingForResources(
+        List<UUID> resourceIds,
+        Instant rangeStart,
+        Instant rangeEnd,
+        UUID excludedReservationId,
+        Instant referenceNow
+    ) {
+        if (!hasDataSource()) {
+            return findActiveLinesOverlappingForResources(
+                resourceIds, rangeStart, rangeEnd, excludedReservationId
+            );
+        }
+        return queryActiveLinesOverlappingForResources(
+            resourceIds, rangeStart, rangeEnd, excludedReservationId, referenceNow
+        );
+    }
+
+    private List<StoredReservationLine> queryActiveLinesOverlappingForResources(
+        List<UUID> resourceIds,
+        Instant rangeStart,
+        Instant rangeEnd,
+        UUID excludedReservationId,
+        Instant referenceNow
+    ) {
         if (resourceIds == null || resourceIds.isEmpty()) {
             return List.of();
         }
         String sql = excludedReservationId == null
-            ? "SELECT " + LINE_COLUMNS + """
-                FROM reservations.reservation_line
-                WHERE resource_id = ANY(?::uuid[])
-                  AND status = 'ACTIVE'
-                  AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
-                ORDER BY start_at ASC, id ASC
+            ? "SELECT " + RL_LINE_COLUMNS + """
+                FROM reservations.reservation_line rl
+                JOIN reservations.reservation r ON r.id = rl.reservation_id
+                WHERE rl.resource_id = ANY(?::uuid[])
+                  AND rl.status = 'ACTIVE'
+                  AND (?::timestamptz IS NULL OR r.status <> 'PENDING' OR r.expires_at > ?::timestamptz)
+                  AND tstzrange(rl.start_at, rl.end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+                ORDER BY rl.start_at ASC, rl.id ASC
                 """
-            : "SELECT " + LINE_COLUMNS + """
-                FROM reservations.reservation_line
-                WHERE resource_id = ANY(?::uuid[])
-                  AND status = 'ACTIVE'
-                  AND reservation_id <> ?
-                  AND tstzrange(start_at, end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
-                ORDER BY start_at ASC, id ASC
+            : "SELECT " + RL_LINE_COLUMNS + """
+                FROM reservations.reservation_line rl
+                JOIN reservations.reservation r ON r.id = rl.reservation_id
+                WHERE rl.resource_id = ANY(?::uuid[])
+                  AND rl.status = 'ACTIVE'
+                  AND rl.reservation_id <> ?
+                  AND (?::timestamptz IS NULL OR r.status <> 'PENDING' OR r.expires_at > ?::timestamptz)
+                  AND tstzrange(rl.start_at, rl.end_at, '[)') && tstzrange(?::timestamptz, ?::timestamptz, '[)')
+                ORDER BY rl.start_at ASC, rl.id ASC
                 """;
         return executeWithConnection(conn -> {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -647,6 +805,8 @@ public class ReservationRepository extends PostgresRepository {
                 if (excludedReservationId != null) {
                     ps.setObject(idx++, excludedReservationId);
                 }
+                setNullableTimestamp(ps, idx++, referenceNow);
+                setNullableTimestamp(ps, idx++, referenceNow);
                 ps.setTimestamp(idx++, Timestamp.from(rangeStart));
                 ps.setTimestamp(idx, Timestamp.from(rangeEnd));
                 try (ResultSet rs = ps.executeQuery()) {
@@ -716,6 +876,38 @@ public class ReservationRepository extends PostgresRepository {
         );
     }
 
+    public StoredModifyWithInlineExpirationOutcome modifyAggregateWithCanonicalLocksAndExpiration(
+        List<UUID> canonicalResourceRoots,
+        UUID reservationId,
+        int expectedVersion,
+        Instant updatedAt,
+        List<StoredReservationLine> replacementLines,
+        Map<UUID, Integer> capacityByResourceId,
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId
+    ) {
+        if (!hasDataSource()) {
+            return modifyAggregateWithCanonicalLocks(
+                canonicalResourceRoots,
+                reservationId,
+                expectedVersion,
+                updatedAt,
+                replacementLines,
+                capacityByResourceId,
+                hierarchyRelatedIdsByResourceId
+            ).map(agg -> new StoredModifyWithInlineExpirationOutcome(agg, List.of())).orElse(null);
+        }
+        return modifyAggregateInternal(
+            canonicalResourceRoots,
+            reservationId,
+            expectedVersion,
+            updatedAt,
+            replacementLines,
+            capacityByResourceId,
+            hierarchyRelatedIdsByResourceId,
+            true
+        ).orElse(null);
+    }
+
     public Optional<StoredReservationAggregate> modifyAggregateWithCanonicalLocks(
         List<UUID> canonicalResourceRoots,
         UUID reservationId,
@@ -724,6 +916,28 @@ public class ReservationRepository extends PostgresRepository {
         List<StoredReservationLine> replacementLines,
         Map<UUID, Integer> capacityByResourceId,
         Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId
+    ) {
+        return modifyAggregateInternal(
+            canonicalResourceRoots,
+            reservationId,
+            expectedVersion,
+            updatedAt,
+            replacementLines,
+            capacityByResourceId,
+            hierarchyRelatedIdsByResourceId,
+            false
+        ).map(StoredModifyWithInlineExpirationOutcome::aggregate);
+    }
+
+    private Optional<StoredModifyWithInlineExpirationOutcome> modifyAggregateInternal(
+        List<UUID> canonicalResourceRoots,
+        UUID reservationId,
+        int expectedVersion,
+        Instant updatedAt,
+        List<StoredReservationLine> replacementLines,
+        Map<UUID, Integer> capacityByResourceId,
+        Map<UUID, List<UUID>> hierarchyRelatedIdsByResourceId,
+        boolean expireInline
     ) {
         if (reservationId == null || replacementLines == null || replacementLines.isEmpty()) {
             throw new ReservationsRepositoryException("reservationId and replacementLines must not be null or empty");
@@ -782,6 +996,9 @@ public class ReservationRepository extends PostgresRepository {
                         psLock.execute();
                     }
                 }
+                List<StoredReservation> expiredInline = expireInline && updatedAt != null
+                    ? expireStalePendingTouchingRoots(conn, sortedLockKeys, updatedAt)
+                    : List.of();
                 if (hierarchyRelatedIdsByResourceId != null && !hierarchyRelatedIdsByResourceId.isEmpty()) {
                     try (PreparedStatement psHier = conn.prepareStatement(hierarchyOverlapSql)) {
                         for (int i = 0; i < replacementLines.size(); i++) {
@@ -922,7 +1139,10 @@ public class ReservationRepository extends PostgresRepository {
                     }
                 }
                 conn.commit();
-                return Optional.of(new StoredReservationAggregate(updatedHeader, List.copyOf(updatedLines)));
+                return Optional.of(new StoredModifyWithInlineExpirationOutcome(
+                    new StoredReservationAggregate(updatedHeader, List.copyOf(updatedLines)),
+                    expiredInline
+                ));
             } catch (SQLException | RuntimeException ex) {
                 conn.rollback();
                 throw ex;
@@ -1604,6 +1824,59 @@ public class ReservationRepository extends PostgresRepository {
             ps.setObject(index, value);
         } else {
             ps.setNull(index, Types.OTHER);
+        }
+    }
+
+    private static List<StoredReservation> expireStalePendingTouchingRoots(
+        Connection conn,
+        List<UUID> sortedLockKeys,
+        Instant referenceNow
+    ) throws SQLException {
+        if (sortedLockKeys == null || sortedLockKeys.isEmpty() || referenceNow == null) {
+            return List.of();
+        }
+        String sql = """
+            WITH expired_headers AS (
+                UPDATE reservations.reservation r
+                SET status = 'EXPIRED',
+                    pending_reason = NULL,
+                    expires_at = NULL,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE r.status = 'PENDING'
+                  AND r.expires_at <= ?
+                  AND EXISTS (
+                      SELECT 1
+                      FROM reservations.reservation_line rl
+                      WHERE rl.reservation_id = r.id
+                        AND rl.status = 'ACTIVE'
+                        AND rl.resource_root_id = ANY(?::uuid[])
+                  )
+                RETURNING """ + " " + HEADER_COLUMNS + """
+            ),
+            released_lines AS (
+                UPDATE reservations.reservation_line rl
+                SET status = 'RELEASED'
+                FROM expired_headers eh
+                WHERE rl.reservation_id = eh.id
+                  AND rl.status = 'ACTIVE'
+            )
+            SELECT """ + " " + HEADER_COLUMNS + " FROM expired_headers";
+        Timestamp tsNow = Timestamp.from(referenceNow);
+        java.sql.Array rootsArray = conn.createArrayOf("uuid", sortedLockKeys.toArray());
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, tsNow);
+            ps.setTimestamp(2, tsNow);
+            ps.setArray(3, rootsArray);
+            List<StoredReservation> expired = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    expired.add(mapHeader(rs));
+                }
+            }
+            return List.copyOf(expired);
+        } finally {
+            rootsArray.free();
         }
     }
 

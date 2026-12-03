@@ -1,6 +1,7 @@
 package app.resourcehub.platform.business;
 
 import app.resourcehub.platform.business.logic.instance.ErrorCatalogBusiness;
+import app.resourcehub.platform.business.logic.instance.MultiTenantJobBusiness;
 import app.resourcehub.platform.business.logic.instance.MultiTenantMigrationBusiness;
 import app.resourcehub.platform.business.logic.instance.OrgSettingsBusiness;
 import app.resourcehub.platform.business.logic.instance.OrganizationBusiness;
@@ -22,6 +23,7 @@ public final class B {
     private static PlatformAuthBusiness platformAuthBusiness;
     private static ProvisioningBusiness provisioningBusiness;
     private static MultiTenantMigrationBusiness multiTenantMigrationBusiness;
+    private static MultiTenantJobBusiness multiTenantJobBusiness;
 
     private B() {
         throw new UnsupportedOperationException("Static XF business injector");
@@ -60,6 +62,12 @@ public final class B {
         multiTenantMigrationBusiness = new MultiTenantMigrationBusiness(
             R.organization(),
             R.tenantDbAdmin(),
+            platformAuditBusiness,
+            effectiveClock
+        );
+        multiTenantJobBusiness = new MultiTenantJobBusiness(
+            R.organization(),
+            R.tenantConnection(),
             platformAuditBusiness,
             effectiveClock
         );
@@ -118,6 +126,13 @@ public final class B {
         return multiTenantMigrationBusiness;
     }
 
+    public static MultiTenantJobBusiness jobs() {
+        if (multiTenantJobBusiness == null) {
+            throw new IllegalStateException("B.init() has not been called");
+        }
+        return multiTenantJobBusiness;
+    }
+
     public static void terminate() {
         organizationBusiness = null;
         errorCatalogBusiness = null;
@@ -126,5 +141,6 @@ public final class B {
         platformAuthBusiness = null;
         provisioningBusiness = null;
         multiTenantMigrationBusiness = null;
+        multiTenantJobBusiness = null;
     }
 }
