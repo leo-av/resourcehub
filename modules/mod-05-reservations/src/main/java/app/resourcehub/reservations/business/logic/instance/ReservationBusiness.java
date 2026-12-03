@@ -1220,7 +1220,7 @@ public class ReservationBusiness {
         }
     }
 
-    private void validateSlotBookable(
+    void validateSlotBookable(
         ResourceHierarchyFamily family,
         TimeInterval slot,
         OrganizationContext orgContext
@@ -1253,7 +1253,7 @@ public class ReservationBusiness {
         }
     }
 
-    private ResourceHierarchyFamily resolveHierarchyFamily(UUID resourceId) {
+    ResourceHierarchyFamily resolveHierarchyFamily(UUID resourceId) {
         Function<UUID, ResourceHierarchyFamily> lookup = hierarchyFamilyLookup;
         if (lookup != null) {
             ResourceHierarchyFamily family = lookup.apply(resourceId);
@@ -1262,6 +1262,14 @@ public class ReservationBusiness {
             }
         }
         return new ResourceHierarchyFamily(resourceLookup.apply(resourceId), List.of(), List.of());
+    }
+
+    Instant computeApprovalExpiresAt(Instant now) {
+        return now.plus(Math.max(1, approvalExpirationWindowHoursLookup.getAsInt()), ChronoUnit.HOURS);
+    }
+
+    boolean isHolderActive(UUID holderId) {
+        return holderActiveChecker.test(holderId);
     }
 
     private static boolean isSelfOrAncestorDisabled(ResourceHierarchyFamily family) {
@@ -1276,7 +1284,7 @@ public class ReservationBusiness {
         return false;
     }
 
-    private static String resolveCancellationSource(ActorContext actor) {
+    static String resolveCancellationSource(ActorContext actor) {
         if (actor.operationalScope() == OperationalScope.AMB_01_CLIENT) {
             return CANCELLATION_HOLDER;
         }
@@ -1298,7 +1306,7 @@ public class ReservationBusiness {
         assertDomainScopeAndHolder(actor, OperationalScope.AMB_01_CLIENT, null);
     }
 
-    private static void assertDomainScopeAndHolder(
+    static void assertDomainScopeAndHolder(
         ActorContext actor,
         OperationalScope requiredScope,
         UUID targetHolderId
@@ -1316,7 +1324,7 @@ public class ReservationBusiness {
             : DEFAULT_AUTHZ;
     }
 
-    private void assertResourceNatureAllowed(ActorContext actor, UUID resourceId) {
+    void assertResourceNatureAllowed(ActorContext actor, UUID resourceId) {
         if (resourceNatureLookup == null) {
             return;
         }
@@ -1352,7 +1360,7 @@ public class ReservationBusiness {
         return false;
     }
 
-    private static Reservation mapToDomain(StoredReservationAggregate aggregate) {
+    static Reservation mapToDomain(StoredReservationAggregate aggregate) {
         StoredReservation header = aggregate.reservation();
         List<ReservationLineItem> lines = aggregate.lines().stream()
             .map(ReservationBusiness::mapLineToDomain)
@@ -1393,7 +1401,7 @@ public class ReservationBusiness {
         );
     }
 
-    private void appendHistory(
+    void appendHistory(
         HistoryChangeType changeType,
         String previousStatus,
         String newStatus,
@@ -1422,7 +1430,7 @@ public class ReservationBusiness {
         ));
     }
 
-    private void recordInlineExpirations(
+    void recordInlineExpirations(
         List<StoredReservation> expiredReservations,
         OrganizationContext orgContext,
         String correlationId
@@ -1454,9 +1462,21 @@ public class ReservationBusiness {
         }
     }
 
-    private void publishOutboxEvent(
+    void publishOutboxEvent(
         OrganizationContext orgContext,
         UUID reservationId,
+        String eventType,
+        String payloadJson,
+        String correlationId
+    ) {
+        publishOutboxAggregateEvent(orgContext, TARGET_ENTITY_RESERVATION, reservationId, eventType,
+            payloadJson, correlationId);
+    }
+
+    void publishOutboxAggregateEvent(
+        OrganizationContext orgContext,
+        String aggregateType,
+        UUID aggregateId,
         String eventType,
         String payloadJson,
         String correlationId
@@ -1467,8 +1487,8 @@ public class ReservationBusiness {
         }
         outboxBusiness.publishInCurrentTx(new PublishDomainEventCommand(
             orgContext.organizationId(),
-            TARGET_ENTITY_RESERVATION,
-            reservationId,
+            aggregateType,
+            aggregateId,
             eventType,
             1,
             payloadJson,
@@ -1476,7 +1496,7 @@ public class ReservationBusiness {
         ));
     }
 
-    private void recordAcceptedAudit(
+    void recordAcceptedAudit(
         String correlationId,
         String operationCode,
         UUID reservationId,
@@ -1505,7 +1525,7 @@ public class ReservationBusiness {
         ));
     }
 
-    private void recordRejectedAudit(
+    void recordRejectedAudit(
         String correlationId,
         String operationCode,
         UUID reservationId,
@@ -1547,7 +1567,7 @@ public class ReservationBusiness {
         return UUID.fromString(snapshotJson.substring(start, end));
     }
 
-    private static String buildNonPiiSnapshotJson(Reservation reservation) {
+    static String buildNonPiiSnapshotJson(Reservation reservation) {
         StringBuilder sb = new StringBuilder(256);
         sb.append("{\"reservationId\":\"").append(reservation.id()).append('"')
             .append(",\"status\":\"").append(reservation.status().name()).append('"')
@@ -1571,7 +1591,7 @@ public class ReservationBusiness {
         return sb.toString();
     }
 
-    private static String resolveCorrelationId(String correlationId) {
+    static String resolveCorrelationId(String correlationId) {
         return (correlationId == null || correlationId.isBlank())
             ? UuidV7Utils.generate().toString()
             : correlationId.trim();
