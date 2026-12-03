@@ -5,9 +5,11 @@ import app.resourcehub.reservations.business.logic.instance.EffectiveAvailabilit
 import app.resourcehub.reservations.business.logic.instance.ManualBlockOrchestratorBusiness;
 import app.resourcehub.reservations.business.logic.instance.RecurringSeriesBusiness;
 import app.resourcehub.reservations.business.logic.instance.ReservationBusiness;
+import app.resourcehub.reservations.business.logic.instance.WaitlistBusiness;
 import app.resourcehub.reservations.business.structs.ForcedBlockCancellationNotification;
 import app.resourcehub.reservations.business.structs.ReservationActorSummary;
 import app.resourcehub.reservations.business.structs.SeriesLimits;
+import app.resourcehub.reservations.business.structs.WaitlistSettings;
 import app.resourcehub.reservations.repository.R;
 import app.resourcehub.resources.business.structs.CatalogResource;
 import app.resourcehub.shared.business.structs.ResourceNature;
@@ -26,6 +28,7 @@ public final class B {
     private static ManualBlockOrchestratorBusiness blockOrchestratorBusiness;
     private static ApprovalBusiness approvalBusiness;
     private static RecurringSeriesBusiness recurringSeriesBusiness;
+    private static WaitlistBusiness waitlistBusiness;
 
     private B() {
         throw new UnsupportedOperationException("Static XF business injector");
@@ -123,6 +126,32 @@ public final class B {
         java.util.function.IntSupplier approvalExpirationWindowHoursLookup,
         java.util.function.Supplier<SeriesLimits> seriesLimitsLookup
     ) {
+        init(
+            clock,
+            resourceNatureLookup,
+            holderActiveChecker,
+            actorSummaryResolver,
+            sessionCancelledListener,
+            forcedBlockNotificationListener,
+            approvalExpirationWindowHoursLookup,
+            seriesLimitsLookup,
+            null
+        );
+    }
+
+    public static void init(
+        Clock clock,
+        Function<UUID, ResourceNature> resourceNatureLookup,
+        Predicate<UUID> holderActiveChecker,
+        Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver,
+        java.util.function.Consumer<
+            app.resourcehub.reservations.business.structs.SessionCancelledNotification
+        > sessionCancelledListener,
+        Consumer<ForcedBlockCancellationNotification> forcedBlockNotificationListener,
+        java.util.function.IntSupplier approvalExpirationWindowHoursLookup,
+        java.util.function.Supplier<SeriesLimits> seriesLimitsLookup,
+        java.util.function.Supplier<WaitlistSettings> waitlistSettingsLookup
+    ) {
         Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
         Function<UUID, CatalogResource> catalogLookup =
             resourceId -> app.resourcehub.resources.business.B.resources().getResourceDescriptor(resourceId);
@@ -172,6 +201,17 @@ public final class B {
         );
         if (seriesLimitsLookup != null) {
             recurringSeriesBusiness.registerSeriesLimitsLookup(seriesLimitsLookup);
+        }
+        waitlistBusiness = new WaitlistBusiness(
+            R.waitlist(),
+            R.reservations(),
+            reservationBusiness,
+            availabilityBusiness,
+            catalogLookup,
+            effectiveClock
+        );
+        if (waitlistSettingsLookup != null) {
+            waitlistBusiness.registerWaitlistSettingsLookup(waitlistSettingsLookup);
         }
         approvalBusiness = new ApprovalBusiness(
             R.approvals(),
@@ -239,6 +279,13 @@ public final class B {
         return recurringSeriesBusiness;
     }
 
+    public static WaitlistBusiness waitlist() {
+        if (waitlistBusiness == null) {
+            throw new IllegalStateException("B.init() has not been called");
+        }
+        return waitlistBusiness;
+    }
+
     public static void terminate() {
         if (app.resourcehub.resources.business.B.isInitialized()) {
             app.resourcehub.resources.business.B.resources().registerFutureOccupancyCheckPort(null);
@@ -248,5 +295,6 @@ public final class B {
         blockOrchestratorBusiness = null;
         approvalBusiness = null;
         recurringSeriesBusiness = null;
+        waitlistBusiness = null;
     }
 }

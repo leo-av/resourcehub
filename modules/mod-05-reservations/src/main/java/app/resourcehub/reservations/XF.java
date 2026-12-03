@@ -135,6 +135,38 @@ public final class XF {
         java.util.function.IntSupplier approvalExpirationWindowHoursLookup,
         java.util.function.Supplier<app.resourcehub.reservations.business.structs.SeriesLimits> seriesLimitsLookup
     ) {
+        init(
+            dataSource,
+            clock,
+            resourceNatureLookup,
+            holderActiveChecker,
+            actorSummaryResolver,
+            sessionCancelledListener,
+            forcedBlockNotificationListener,
+            approvalExpirationWindowHoursLookup,
+            seriesLimitsLookup,
+            null
+        );
+    }
+
+    public static void init(
+        DataSource dataSource,
+        Clock clock,
+        Function<UUID, ResourceNature> resourceNatureLookup,
+        Predicate<UUID> holderActiveChecker,
+        Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver,
+        java.util.function.Consumer<
+            app.resourcehub.reservations.business.structs.SessionCancelledNotification
+        > sessionCancelledListener,
+        java.util.function.Consumer<
+            app.resourcehub.reservations.business.structs.ForcedBlockCancellationNotification
+        > forcedBlockNotificationListener,
+        java.util.function.IntSupplier approvalExpirationWindowHoursLookup,
+        java.util.function.Supplier<app.resourcehub.reservations.business.structs.SeriesLimits> seriesLimitsLookup,
+        java.util.function.Supplier<
+            app.resourcehub.reservations.business.structs.WaitlistSettings
+        > waitlistSettingsLookup
+    ) {
         R.init(dataSource);
         B.init(
             clock,
@@ -144,7 +176,8 @@ public final class XF {
             sessionCancelledListener,
             forcedBlockNotificationListener,
             approvalExpirationWindowHoursLookup,
-            seriesLimitsLookup
+            seriesLimitsLookup,
+            waitlistSettingsLookup
         );
         A.init();
     }
