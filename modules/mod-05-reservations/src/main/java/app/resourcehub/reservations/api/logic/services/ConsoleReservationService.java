@@ -5,6 +5,7 @@ import app.resourcehub.access.business.structs.AccessBusinessException;
 import app.resourcehub.availability.business.structs.CreateTemporalBlockCommand;
 import app.resourcehub.availability.business.structs.TemporalBlock;
 import app.resourcehub.reservations.business.B;
+import app.resourcehub.reservations.business.structs.ApproveReservationCommand;
 import app.resourcehub.reservations.business.structs.BackOfficeReservation;
 import app.resourcehub.reservations.business.structs.BackOfficeReservationPage;
 import app.resourcehub.reservations.business.structs.BlockConflictPreview;
@@ -12,6 +13,7 @@ import app.resourcehub.reservations.business.structs.CreateReservationCommand;
 import app.resourcehub.reservations.business.structs.ForcedManualBlockResult;
 import app.resourcehub.reservations.business.structs.ModifyReservationCommand;
 import app.resourcehub.reservations.business.structs.PreviewTemporalBlockCommand;
+import app.resourcehub.reservations.business.structs.RejectReservationCommand;
 import app.resourcehub.reservations.business.structs.Reservation;
 import app.resourcehub.reservations.business.structs.ReservationsBusinessException;
 import app.resourcehub.shared.api.structs.ErrorDetail;
@@ -149,6 +151,34 @@ public class ConsoleReservationService {
         } catch (app.resourcehub.availability.business.structs.AvailabilityBusinessException ex) {
             throw new ReservationsBusinessException(ex.getErrorCode(), ex.getMessage());
         }
+    }
+
+    public ResponseWrapper<Reservation> approveReservation(
+        ActorContext actor,
+        UUID reservationId,
+        ApproveReservationCommand command,
+        OrganizationContext orgContext,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        String correlationId = effectiveRequestId(requestId);
+        Reservation approved = B.approvals().approve(actor, reservationId, command, orgContext, correlationId);
+        return ResponseWrapper.ok("OK", approved, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<Reservation> rejectReservation(
+        ActorContext actor,
+        UUID reservationId,
+        RejectReservationCommand command,
+        OrganizationContext orgContext,
+        String requestId,
+        Clock clock
+    ) {
+        requireConsoleManagement(actor);
+        String correlationId = effectiveRequestId(requestId);
+        Reservation rejected = B.approvals().reject(actor, reservationId, command, orgContext, correlationId);
+        return ResponseWrapper.ok("OK", rejected, correlationId, effectiveClock(clock).instant());
     }
 
     public InternalProblem toInternalProblem(SharedDomainException ex, String instancePath, String requestId) {

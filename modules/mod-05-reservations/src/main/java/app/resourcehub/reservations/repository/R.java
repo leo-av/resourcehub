@@ -1,11 +1,13 @@
 package app.resourcehub.reservations.repository;
 
+import app.resourcehub.reservations.repository.logic.local.ApprovalDecisionRepository;
 import app.resourcehub.reservations.repository.logic.local.ReservationRepository;
 import javax.sql.DataSource;
 
 public final class R {
 
     private static ReservationRepository reservationRepository;
+    private static ApprovalDecisionRepository approvalDecisionRepository;
 
     private R() {
         throw new UnsupportedOperationException("Static XF repository injector");
@@ -13,10 +15,12 @@ public final class R {
 
     public static void init() {
         reservationRepository = new ReservationRepository();
+        approvalDecisionRepository = new ApprovalDecisionRepository();
     }
 
     public static void init(DataSource dataSource) {
         reservationRepository = new ReservationRepository(dataSource);
+        approvalDecisionRepository = new ApprovalDecisionRepository(dataSource);
     }
 
     public static ReservationRepository reservations() {
@@ -26,7 +30,15 @@ public final class R {
         return reservationRepository;
     }
 
+    public static ApprovalDecisionRepository approvals() {
+        if (approvalDecisionRepository == null) {
+            throw new IllegalStateException("R.init() has not been called");
+        }
+        return approvalDecisionRepository;
+    }
+
     public static void terminate() {
         reservationRepository = null;
+        approvalDecisionRepository = null;
     }
 }

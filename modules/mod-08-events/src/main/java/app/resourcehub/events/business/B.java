@@ -68,6 +68,10 @@ public final class B {
         );
     }
 
+    public static boolean isInitialized() {
+        return outboxPublisherBusiness != null;
+    }
+
     public static void terminate() {
         idempotencyBusiness = null;
         outboxPublisherBusiness = null;

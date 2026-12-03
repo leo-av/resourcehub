@@ -81,6 +81,32 @@ public final class XF {
             app.resourcehub.reservations.business.structs.ForcedBlockCancellationNotification
         > forcedBlockNotificationListener
     ) {
+        init(
+            dataSource,
+            clock,
+            resourceNatureLookup,
+            holderActiveChecker,
+            actorSummaryResolver,
+            sessionCancelledListener,
+            forcedBlockNotificationListener,
+            null
+        );
+    }
+
+    public static void init(
+        DataSource dataSource,
+        Clock clock,
+        Function<UUID, ResourceNature> resourceNatureLookup,
+        Predicate<UUID> holderActiveChecker,
+        Function<Set<UUID>, Map<UUID, ReservationActorSummary>> actorSummaryResolver,
+        java.util.function.Consumer<
+            app.resourcehub.reservations.business.structs.SessionCancelledNotification
+        > sessionCancelledListener,
+        java.util.function.Consumer<
+            app.resourcehub.reservations.business.structs.ForcedBlockCancellationNotification
+        > forcedBlockNotificationListener,
+        java.util.function.IntSupplier approvalExpirationWindowHoursLookup
+    ) {
         R.init(dataSource);
         B.init(
             clock,
@@ -88,7 +114,8 @@ public final class XF {
             holderActiveChecker,
             actorSummaryResolver,
             sessionCancelledListener,
-            forcedBlockNotificationListener
+            forcedBlockNotificationListener,
+            approvalExpirationWindowHoursLookup
         );
         A.init();
     }

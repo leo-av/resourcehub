@@ -20,6 +20,10 @@ public abstract class PostgresRepository {
         this.dataSource = dataSource;
     }
 
+    protected boolean hasDataSource() {
+        return dataSource != null;
+    }
+
     protected <T> T executeWithConnection(SqlWork<T> work, String operation) {
         if (dataSource == null) {
             throw new ReservationsRepositoryException("DataSource not configured for " + operation);
