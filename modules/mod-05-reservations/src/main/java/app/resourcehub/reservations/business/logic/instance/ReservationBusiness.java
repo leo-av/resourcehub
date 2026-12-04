@@ -771,6 +771,15 @@ public class ReservationBusiness {
                 afterJson,
                 effectiveCorrelationId
             );
+            if (actor != null && actor.organizationId() != null) {
+                publishOutboxEvent(
+                    new OrganizationContext(actor.organizationId(), "org", "UTC"),
+                    cancelled.id(),
+                    "RESERVATION_CANCELLED",
+                    afterJson,
+                    effectiveCorrelationId
+                );
+            }
             recordAcceptedAudit(
                 effectiveCorrelationId,
                 OP_RESERVATION_CANCEL,
@@ -986,6 +995,15 @@ public class ReservationBusiness {
                     afterJson,
                     effectiveCorrelationId
                 );
+                if (actor != null && actor.organizationId() != null) {
+                    publishOutboxEvent(
+                        new OrganizationContext(actor.organizationId(), "org", "UTC"),
+                        after.id(),
+                        "RESERVATION_CANCELLED",
+                        afterJson,
+                        effectiveCorrelationId
+                    );
+                }
                 recordAcceptedAudit(
                     effectiveCorrelationId,
                     OP_SESSION_CANCEL,
