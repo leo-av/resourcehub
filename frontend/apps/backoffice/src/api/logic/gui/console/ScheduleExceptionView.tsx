@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   resolveMessage,
+  type BlockConflictPreview,
   type CatalogResource,
   type ExceptionType,
   type TemporalBlock,
@@ -8,6 +9,7 @@ import {
 import { B } from '../../../../business/B.ts';
 import { buildBackOfficeErrorAlert } from '../../../base/ViewBase.ts';
 import type { ViewAlert } from '../../../structs/ViewAlert.ts';
+import { ForcedBlockConfirmDialogView } from './ForcedBlockConfirmDialogView.tsx';
 
 export interface ScheduleExceptionViewProps {
   accessToken: string;
@@ -25,7 +27,10 @@ export function ScheduleExceptionView({ accessToken, resources }: ScheduleExcept
 
   const [blockStartAt, setBlockStartAt] = useState('2026-12-12T09:00:00Z');
   const [blockEndAt, setBlockEndAt] = useState('2026-12-12T10:00:00Z');
+  const [blockReason, setBlockReason] = useState('Mantenimiento base');
   const [blocks, setBlocks] = useState<TemporalBlock[]>([]);
+  const [pendingPreview, setPendingPreview] = useState<BlockConflictPreview | null>(null);
+  const [busyBlock, setBusyBlock] = useState(false);
   const [alert, setAlert] = useState<ViewAlert | null>(null);
 
   const effectiveResourceId = resourceId || resources[0]?.id || '';
@@ -61,18 +66,58 @@ export function ScheduleExceptionView({ accessToken, resources }: ScheduleExcept
   async function handleCreateBlock(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setAlert(null);
+    setBusyBlock(true);
     try {
-      const created = await B.consoleBooking.createTemporalBlock(accessToken, effectiveResourceId, {
+      const preview = await B.forcedBlocks.previewConflicts(accessToken, effectiveResourceId, {
+        startAt: blockStartAt,
+        endAt: blockEndAt,
+      });
+      if (preview.requiresForceConfirmation || preview.conflictingCount > 0) {
+        setPendingPreview(preview);
+        return;
+      }
+      const result = await B.forcedBlocks.confirmForcedBlock(accessToken, effectiveResourceId, {
         origin: 'MANUAL',
         startAt: blockStartAt,
         endAt: blockEndAt,
         forcedConfirmation: false,
-        reason: 'Mantenimiento base',
+        reason: blockReason.trim() || 'Mantenimiento base',
       });
-      setBlocks((prev) => [created, ...prev]);
-      setAlert({ kind: 'success', message: `Bloqueo ${created.id.slice(0, 8)} creado.` });
+      setBlocks((prev) => [result.block, ...prev]);
+      setAlert({ kind: 'success', message: `Bloqueo ${result.block.id.slice(0, 8)} creado.` });
     } catch (err) {
       setAlert(buildBackOfficeErrorAlert(err));
+    } finally {
+      setBusyBlock(false);
+    }
+  }
+
+  async function handleConfirmForcedBlock(): Promise<void> {
+    if (!pendingPreview) return;
+    setBusyBlock(true);
+    setAlert(null);
+    try {
+      const result = await B.forcedBlocks.confirmForcedBlock(
+        accessToken,
+        pendingPreview.resourceId,
+        {
+          origin: 'MANUAL',
+          startAt: pendingPreview.startAt,
+          endAt: pendingPreview.endAt,
+          forcedConfirmation: true,
+          reason: blockReason.trim() || 'Bloqueo manual forzado',
+        }
+      );
+      setBlocks((prev) => [result.block, ...prev]);
+      setPendingPreview(null);
+      setAlert({
+        kind: 'success',
+        message: `Bloqueo forzado ${result.block.id.slice(0, 8)} aplicado: ${result.cancelledReservationsCount} reserva(s) cancelada(s), ${result.notificationsEmitted} notificación(es) emitida(s).`,
+      });
+    } catch (err) {
+      setAlert(buildBackOfficeErrorAlert(err));
+    } finally {
+      setBusyBlock(false);
     }
   }
 
@@ -114,6 +159,7 @@ export function ScheduleExceptionView({ accessToken, resources }: ScheduleExcept
           role="alert"
           data-testid="sched-alert"
         >
+          {alert.code ? <strong>Error {alert.code}: </strong> : null}
           {alert.message}
         </div>
       ) : null}
@@ -183,7 +229,7 @@ export function ScheduleExceptionView({ accessToken, resources }: ScheduleExcept
         </form>
 
         <form onSubmit={handleCreateBlock} className="card-subpanel stack-form">
-          <h3>Bloqueo Base</h3>
+          <h3>Bloqueo Base y Forzado (D-44)</h3>
           <div className="field-group">
             <label htmlFor="blk-start">Inicio (UTC)</label>
             <input
@@ -191,6 +237,7 @@ export function ScheduleExceptionView({ accessToken, resources }: ScheduleExcept
               type="text"
               value={blockStartAt}
               onChange={(e) => setBlockStartAt(e.target.value)}
+              data-testid="block-start-input"
             />
           </div>
           <div className="field-group">
@@ -200,10 +247,26 @@ export function ScheduleExceptionView({ accessToken, resources }: ScheduleExcept
               type="text"
               value={blockEndAt}
               onChange={(e) => setBlockEndAt(e.target.value)}
+              data-testid="block-end-input"
             />
           </div>
-          <button type="submit" className="btn-secondary" data-testid="create-block-btn">
-            Crear bloqueo
+          <div className="field-group">
+            <label htmlFor="blk-reason">Motivo del bloqueo</label>
+            <input
+              id="blk-reason"
+              type="text"
+              value={blockReason}
+              onChange={(e) => setBlockReason(e.target.value)}
+              data-testid="block-reason-input"
+            />
+          </div>
+          <button
+            type="submit"
+            className="btn-secondary"
+            disabled={busyBlock}
+            data-testid="create-block-btn"
+          >
+            {busyBlock ? 'Comprobando conflictos…' : 'Crear bloqueo'}
           </button>
         </form>
       </div>
@@ -215,6 +278,7 @@ export function ScheduleExceptionView({ accessToken, resources }: ScheduleExcept
               <div className="res-header">
                 <span>
                   Bloqueo #{blk.id.slice(0, 8)} · {blk.active ? 'ACTIVO' : 'LIBERADO'}
+                  {blk.forcedConfirmation ? ' · FORZADO (D-44)' : ''}
                 </span>
                 {blk.active ? (
                   <button
@@ -230,6 +294,16 @@ export function ScheduleExceptionView({ accessToken, resources }: ScheduleExcept
             </li>
           ))}
         </ul>
+      ) : null}
+
+      {pendingPreview ? (
+        <ForcedBlockConfirmDialogView
+          preview={pendingPreview}
+          reason={blockReason}
+          busy={busyBlock}
+          onCancel={() => setPendingPreview(null)}
+          onConfirmForce={handleConfirmForcedBlock}
+        />
       ) : null}
     </section>
   );

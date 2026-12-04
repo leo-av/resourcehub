@@ -129,10 +129,18 @@ export interface CreateResourceCommand {
   requiresApproval?: boolean;
   allowProfessionalApproval?: boolean;
   linkedUserId?: string;
+  parentId?: string;
 }
 
 export interface PatchResourceStatusCommand {
   status: ResourceStatus;
+}
+
+export interface PatchResourceCommand {
+  capacity?: number;
+  status?: ResourceStatus;
+  parentId?: string;
+  clearParent?: boolean;
 }
 
 export interface CatalogResource {
@@ -152,6 +160,12 @@ export interface CatalogResource {
   linkedUserId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ResourceHierarchyFamily {
+  target: CatalogResource;
+  ancestors: CatalogResource[];
+  descendants: CatalogResource[];
 }
 
 export interface WeeklyScheduleEntry {
@@ -202,6 +216,30 @@ export interface CreateTemporalBlockCommand {
   reason?: string;
 }
 
+export interface PreviewTemporalBlockCommand {
+  startAt: string;
+  endAt: string;
+}
+
+export interface ConflictingReservationItem {
+  reservationId: string;
+  holderId: string;
+  status: ReservationStatus;
+  resourceId: string;
+  startAt: string;
+  endAt: string;
+  requestedUnits: number;
+}
+
+export interface BlockConflictPreview {
+  resourceId: string;
+  startAt: string;
+  endAt: string;
+  conflictingCount: number;
+  conflictingReservations: ConflictingReservationItem[];
+  requiresForceConfirmation: boolean;
+}
+
 export interface TemporalBlock {
   id: string;
   resourceId: string;
@@ -217,6 +255,20 @@ export interface TemporalBlock {
   releasedAt?: string;
 }
 
+export interface ForcedManualBlockResult {
+  block: TemporalBlock;
+  cancelledReservationsCount: number;
+  cancelledReservationIds: string[];
+  notifiedHolderIds: string[];
+  notificationsEmitted: number;
+}
+
+export interface CapacityWindow {
+  startAt: string;
+  endAt: string;
+  remainingCapacity: number;
+}
+
 export interface EffectiveAvailability {
   resourceId: string;
   resourceStatus: ResourceStatus;
@@ -224,6 +276,7 @@ export interface EffectiveAvailability {
   rangeStart: string;
   rangeEnd: string;
   availableWindows: TimeInterval[];
+  availableCapacityWindows?: CapacityWindow[];
 }
 
 export interface ReservationLineRequest {

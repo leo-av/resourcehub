@@ -3,12 +3,14 @@ import {
   resolveMessage,
   type BackOfficeReservation,
   type CatalogResource,
+  type EffectiveAvailability,
   type UserManagement,
 } from '@resourcehub/shared-ui-contracts';
 import { B } from '../../../../business/B.ts';
 import { buildBackOfficeErrorAlert } from '../../../base/ViewBase.ts';
 import type { ViewAlert } from '../../../structs/ViewAlert.ts';
 import { formatIsoUtcCompact } from '../../../utils/AccessibilityUtils.ts';
+import { CapacitySlotSelectorView } from './CapacitySlotSelectorView.tsx';
 
 export interface AssistedBookingViewProps {
   accessToken: string;
@@ -29,11 +31,32 @@ export function AssistedBookingView({
   const [resourceId, setResourceId] = useState(resources[0]?.id ?? '');
   const [startAt, setStartAt] = useState('2026-12-10T10:00:00Z');
   const [endAt, setEndAt] = useState('2026-12-10T11:00:00Z');
+  const [requestedUnits, setRequestedUnits] = useState(1);
+  const [availability, setAvailability] = useState<EffectiveAvailability | null>(null);
   const [alert, setAlert] = useState<ViewAlert | null>(null);
   const [busy, setBusy] = useState(false);
 
   const effectiveHolderId = holderUserId || users[0]?.id || '';
   const effectiveResourceId = resourceId || resources[0]?.id || '';
+
+  async function handleCheckCapacity(): Promise<void> {
+    if (!effectiveResourceId) return;
+    setBusy(true);
+    setAlert(null);
+    try {
+      const avail = await B.consoleBooking.getEffectiveAvailability(
+        accessToken,
+        effectiveResourceId,
+        '2026-12-10T08:00:00Z',
+        '2026-12-10T20:00:00Z'
+      );
+      setAvailability(avail);
+    } catch (err) {
+      setAlert(buildBackOfficeErrorAlert(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleCreateAssisted(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -41,11 +64,16 @@ export function AssistedBookingView({
     setAlert(null);
     try {
       const created = await B.consoleBooking.createAssistedBooking(accessToken, effectiveHolderId, [
-        { resourceId: effectiveResourceId, startAt, endAt, requestedUnits: 1 },
+        {
+          resourceId: effectiveResourceId,
+          startAt,
+          endAt,
+          requestedUnits: Number(requestedUnits),
+        },
       ]);
       setAlert({
         kind: 'success',
-        message: `Reserva asistida ${created.id.slice(0, 8)} confirmada (holder != requester).`,
+        message: `Reserva asistida ${created.id.slice(0, 8)} confirmada (holder != requester, ${Number(requestedUnits)} plaza(s)).`,
       });
       await onRefresh();
     } catch (err) {
@@ -75,7 +103,7 @@ export function AssistedBookingView({
         <div>
           <h2 id="assisted-booking-heading">{resolveMessage('backoffice.console.assistedHeading')}</h2>
           <p className="muted-text">
-            Creación por operador con titular distinto (holder != requester) e hidratación DTD-005.
+            Creación por operador con titular distinto (holder != requester), plazas capacity &gt;= 1 e hidratación DTD-005.
           </p>
         </div>
         <button type="button" className="btn-secondary" onClick={() => void onRefresh()}>
@@ -116,12 +144,15 @@ export function AssistedBookingView({
           <select
             id="ab-resource"
             value={effectiveResourceId}
-            onChange={(e) => setResourceId(e.target.value)}
+            onChange={(e) => {
+              setResourceId(e.target.value);
+              setAvailability(null);
+            }}
             data-testid="assisted-resource-select"
           >
             {resources.map((r) => (
               <option key={r.id} value={r.id}>
-                {r.name} ({r.code})
+                {r.name} ({r.code}) · cap. {r.capacity}
               </option>
             ))}
           </select>
@@ -137,10 +168,45 @@ export function AssistedBookingView({
           <input id="ab-end" type="text" value={endAt} onChange={(e) => setEndAt(e.target.value)} />
         </div>
 
+        <div className="field-group">
+          <label htmlFor="ab-units">{resolveMessage('backoffice.console.capacity.unitsLabel')}</label>
+          <input
+            id="ab-units"
+            type="number"
+            min={1}
+            step={1}
+            value={requestedUnits}
+            onChange={(e) => setRequestedUnits(Number(e.target.value))}
+            data-testid="assisted-units-input"
+          />
+        </div>
+
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={busy}
+          onClick={() => void handleCheckCapacity()}
+          data-testid="assisted-check-capacity-btn"
+        >
+          {resolveMessage('backoffice.console.capacity.checkButton')}
+        </button>
+
         <button type="submit" className="btn-primary" disabled={busy} data-testid="assisted-submit-btn">
           Crear reserva asistida
         </button>
       </form>
+
+      {availability ? (
+        <CapacitySlotSelectorView
+          availability={availability}
+          selectedUnits={requestedUnits}
+          onSelectWindow={(win, units) => {
+            setStartAt(win.startAt);
+            setEndAt(win.endAt);
+            setRequestedUnits(units);
+          }}
+        />
+      ) : null}
 
       <table className="data-table" data-testid="assisted-reservations-table">
         <thead>
@@ -149,6 +215,7 @@ export function AssistedBookingView({
             <th>Titular (holderSummary)</th>
             <th>Solicitante (requesterSummary)</th>
             <th>Franja</th>
+            <th>Plazas</th>
             <th>Estado</th>
             <th>Acción</th>
           </tr>
@@ -164,6 +231,7 @@ export function AssistedBookingView({
                   ? `${formatIsoUtcCompact(item.reservation.lines[0].startAt)} → ${formatIsoUtcCompact(item.reservation.lines[0].endAt)}`
                   : '—'}
               </td>
+              <td>{item.reservation.lines[0]?.requestedUnits ?? 1}</td>
               <td>
                 <span className="code-chip">{item.reservation.status}</span>
               </td>

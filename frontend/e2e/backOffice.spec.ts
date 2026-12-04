@@ -83,4 +83,84 @@ test.describe('EXP-02 BackOffice (TT-040, TT-041, TT-042 — AMB-02 y AMB-03)', 
     await page.getByTestId('tab-console-audit').click();
     await expect(page.getByTestId('audit-logs-table')).toContainText('ASSISTED_RESERVATION_CREATE');
   });
+
+  test('TT-061 + TT-062 + TT-063 [AMB-03]: selector de plazas asistido, árbol ltree (ciclo 500303) y diálogo D-44 de bloqueo forzado', async ({
+    page,
+  }) => {
+    await page.goto('http://org-alfa.localhost:4174/?mode=console');
+
+    await page.getByLabel('Correo de gestión').fill('admin@org-alfa.es');
+    await page.getByLabel('Contraseña').fill('Password123!');
+    await page.getByTestId('console-login-submit').click();
+
+    // TT-062: Árbol jerárquico padre-hijo (ltree)
+    await page.getByTestId('tab-console-catalog').click();
+    await page.getByTestId('res-code-input').fill('PAB-01');
+    await page.getByTestId('res-name-input').fill('Pabellón Central');
+    await page.getByTestId('res-submit-btn').click();
+    await expect(page.getByTestId('tree-depth-PAB-01')).toContainText('0/3');
+
+    const parentOptionValue = await page
+      .locator('[data-testid="res-parent-select"] option', { hasText: 'PAB-01' })
+      .getAttribute('value');
+    await page.getByTestId('res-parent-select').selectOption(parentOptionValue!);
+    await page.getByTestId('res-code-input').fill('PISTA-01');
+    await page.getByTestId('res-name-input').fill('Pista Norte 01');
+    await page.getByTestId('res-submit-btn').click();
+
+    await expect(page.getByTestId('tree-depth-PISTA-01')).toContainText('1/3');
+
+    // Inspeccionar familia y provocar ciclo inválido 500303 (PAB-01 -> hijo PISTA-01)
+    await page.getByTestId('tree-select-PISTA-01').click();
+    await page.getByTestId('hierarchy-inspect-btn').click();
+    await expect(page.getByTestId('hierarchy-family-panel')).toContainText('PAB-01');
+
+    await page.getByTestId('tree-select-PAB-01').click();
+    const childOptionValue = await page
+      .locator('[data-testid="hierarchy-parent-select"] option', { hasText: 'PISTA-01' })
+      .getAttribute('value');
+    await page.getByTestId('hierarchy-parent-select').selectOption(childOptionValue!);
+    await page.getByTestId('hierarchy-move-btn').click();
+    await expect(page.getByTestId('hierarchy-alert')).toContainText('500303');
+
+    // TT-061: Reserva asistida consultando plazas disponibles en COWORK + creando conflicto en PISTA-01
+    await page.getByTestId('tab-console-assisted').click();
+    const coworkValue = await page
+      .locator('[data-testid="assisted-resource-select"] option', { hasText: 'COWORK-ORG-ALFA' })
+      .getAttribute('value');
+    await page.getByTestId('assisted-resource-select').selectOption(coworkValue!);
+    await page.getByTestId('assisted-check-capacity-btn').click();
+    await expect(page.getByTestId('assisted-window-cap-0')).toContainText('5 / 5 plazas libres');
+    await page.getByTestId('assisted-units-input').fill('2');
+    await page.getByTestId('assisted-pick-window-0').click();
+    await page.getByTestId('assisted-submit-btn').click();
+    await expect(page.getByTestId('assisted-alert')).toContainText('2 plaza(s)');
+
+    // Crear reserva sobre PISTA-01 para colisionar en bloqueo D-44
+    const pistaValue = await page
+      .locator('[data-testid="assisted-resource-select"] option', { hasText: 'PISTA-01' })
+      .getAttribute('value');
+    await page.getByTestId('assisted-resource-select').selectOption(pistaValue!);
+    await page.locator('#ab-start').fill('2026-12-12T14:00:00Z');
+    await page.locator('#ab-end').fill('2026-12-12T15:00:00Z');
+    await page.getByTestId('assisted-units-input').fill('1');
+    await page.getByTestId('assisted-submit-btn').click();
+    await expect(page.getByTestId('assisted-alert')).toContainText('confirmada');
+
+    // TT-063: Diálogo D-44 previsualiza conflictos y cancela atómicamente tras confirmación forzada
+    await page.getByTestId('tab-console-schedules').click();
+    await page.getByTestId('sched-resource-select').selectOption(pistaValue!);
+    await page.getByTestId('block-start-input').fill('2026-12-12T14:00:00Z');
+    await page.getByTestId('block-end-input').fill('2026-12-12T15:00:00Z');
+    await page.getByTestId('block-reason-input').fill('Reparación urgente pista');
+    await page.getByTestId('create-block-btn').click();
+
+    await expect(page.getByTestId('forced-block-dialog')).toBeVisible();
+    await expect(page.getByTestId('forced-block-conflict-count')).toContainText('1');
+    await page.getByTestId('forced-block-confirm-btn').click();
+
+    await expect(page.getByTestId('forced-block-dialog')).toHaveCount(0);
+    await expect(page.getByTestId('sched-alert')).toContainText('1 reserva(s) cancelada(s)');
+    await expect(page.getByTestId('console-blocks-list')).toContainText('FORZADO (D-44)');
+  });
 });

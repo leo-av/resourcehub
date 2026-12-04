@@ -8,12 +8,17 @@ import {
 import { B } from '../../../business/B.ts';
 import { buildErrorAlert } from '../../base/ViewBase.ts';
 import type { ViewAlert } from '../../structs/ViewAlert.ts';
-import { formatIsoUtcCompact } from '../../utils/AccessibilityUtils.ts';
+import { CapacitySlotSelectorView } from './CapacitySlotSelectorView.tsx';
 
 export interface AvailabilityCalendarViewProps {
   accessToken: string;
   resource: CatalogResource | null;
-  onPickWindowForBooking: (resourceId: string, window: TimeInterval) => void;
+  onPickWindowForBooking: (
+    resourceId: string,
+    window: TimeInterval,
+    requestedUnits?: number,
+    remainingCapacity?: number
+  ) => void;
 }
 
 export function AvailabilityCalendarView({
@@ -106,27 +111,13 @@ export function AvailabilityCalendarView({
                 Capacidad efectiva: <strong>{availability.capacity}</strong> · Estado:{' '}
                 <strong>{availability.resourceStatus}</strong>
               </p>
-              {availability.availableWindows.length === 0 ? (
-                <p className="empty-state">No hay huecos libres en el rango consultado.</p>
-              ) : (
-                <ul className="window-list">
-                  {availability.availableWindows.map((win, idx) => (
-                    <li key={`${win.startAt}-${idx}`} className="window-row">
-                      <span>
-                        {formatIsoUtcCompact(win.startAt)} → {formatIsoUtcCompact(win.endAt)}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => onPickWindowForBooking(resource.id, win)}
-                        data-testid={`pick-window-${idx}`}
-                      >
-                        Usar ventana
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <CapacitySlotSelectorView
+                totalCapacity={availability.capacity}
+                windows={B.booking.deriveCapacityWindows(availability)}
+                onPickWindow={(win, units, remaining) =>
+                  onPickWindowForBooking(resource.id, win, units, remaining)
+                }
+              />
             </div>
           ) : null}
         </>
