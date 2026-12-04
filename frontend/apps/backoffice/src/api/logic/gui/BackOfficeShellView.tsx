@@ -317,6 +317,7 @@ export function BackOfficeShellView() {
             accessToken={consoleSession.accessToken}
             resourceTypes={resourceTypes}
             resources={resources}
+            maxResourceDepth={orgSettings?.maxResourceDepth ?? 3}
             onRefresh={() => refreshConsoleData(consoleSession)}
           />
         ) : consoleTab === 'schedules' ? (

@@ -41,6 +41,14 @@
       "empty": "Todavía no tienes reservas registradas.",
       "confirmModify": "Guardar cambios",
       "historyHeading": "Histórico inmutable de la reserva"
+    },
+    "capacity": {
+      "heading": "Selector Visual de Plazas (capacity >= 1)",
+      "remainingLabel": "Plazas libres",
+      "unitsLabel": "Plazas solicitadas",
+      "selectWithUnits": "Usar franja y plazas",
+      "exhausted": "Sin plazas libres",
+      "invalidUnits": "Las plazas solicitadas deben ser un entero >= 1."
     }
   },
   "backoffice": {
@@ -74,7 +82,27 @@
       "assistedHeading": "Reservas Asistidas y Listado Hidratado",
       "settingsHeading": "Parámetros Operativos de la Organización",
       "settingsReadOnlyNotice": "Tu rol de gestor (MG) permite únicamente consultar los parámetros operativos; su edición está reservada a Administradores (AD).",
-      "auditHeading": "Explorador de Auditoría Inmutable (0 PII)"
+      "auditHeading": "Explorador de Auditoría Inmutable (0 PII)",
+      "capacity": {
+        "heading": "Disponibilidad y Plazas del Recurso",
+        "unitsLabel": "Plazas a asignar",
+        "checkButton": "Consultar plazas libres"
+      },
+      "hierarchy": {
+        "heading": "Árbol Jerárquico Padre-Hijo (ltree)",
+        "maxDepthLabel": "Profundidad máxima configurada",
+        "parentLabel": "Recurso padre (opcional)",
+        "rootOption": "Sin padre (nodo raíz)",
+        "moveButton": "Reasignar padre",
+        "detachButton": "Convertir en raíz",
+        "inspectButton": "Ver familia ltree"
+      },
+      "forcedBlock": {
+        "heading": "Previsualización de Conflictos y Confirmación Forzada (D-44)",
+        "warning": "Este bloqueo colisiona con reservas activas existentes. Si confirmas, las reservas afectadas serán canceladas atómicamente y se emitirán notificaciones.",
+        "confirmButton": "Confirmar bloqueo forzado y cancelar reservas",
+        "cancelButton": "Mantener reservas y abortar"
+      }
     },
     "platform": {
       "heading": "Consola del Plano de Plataforma (ACT-PA)",

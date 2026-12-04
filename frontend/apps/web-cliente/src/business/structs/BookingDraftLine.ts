@@ -3,4 +3,5 @@ export interface BookingDraftLine {
   startAt: string;
   endAt: string;
   requestedUnits: number;
+  maxSelectableUnits?: number;
 }

@@ -10,11 +10,13 @@ import { B } from '../../../../business/B.ts';
 import { buildBackOfficeErrorAlert } from '../../../base/ViewBase.ts';
 import type { ViewAlert } from '../../../structs/ViewAlert.ts';
 import { labelNature } from '../../../utils/AccessibilityUtils.ts';
+import { ResourceHierarchyTreeView } from './ResourceHierarchyTreeView.tsx';
 
 export interface ResourceCatalogViewProps {
   accessToken: string;
   resourceTypes: ResourceType[];
   resources: CatalogResource[];
+  maxResourceDepth?: number;
   onRefresh: () => Promise<void>;
 }
 
@@ -24,6 +26,7 @@ export function ResourceCatalogView({
   accessToken,
   resourceTypes,
   resources,
+  maxResourceDepth = 3,
   onRefresh,
 }: ResourceCatalogViewProps) {
   const [rtCode, setRtCode] = useState('');
@@ -34,6 +37,7 @@ export function ResourceCatalogView({
   const [resCode, setResCode] = useState('');
   const [resName, setResName] = useState('');
   const [resCapacity, setResCapacity] = useState(1);
+  const [resParentId, setResParentId] = useState('');
 
   const [alert, setAlert] = useState<ViewAlert | null>(null);
   const [busy, setBusy] = useState(false);
@@ -71,9 +75,11 @@ export function ResourceCatalogView({
         code: resCode.trim(),
         name: resName.trim(),
         capacity: Number(resCapacity) || 1,
+        parentId: resParentId || undefined,
       });
       setResCode('');
       setResName('');
+      setResParentId('');
       setAlert({ kind: 'success', message: `Recurso ${created.name} creado.` });
       await onRefresh();
     } catch (err) {
@@ -209,7 +215,26 @@ export function ResourceCatalogView({
               min={1}
               value={resCapacity}
               onChange={(e) => setResCapacity(Number(e.target.value))}
+              data-testid="res-capacity-input"
             />
+          </div>
+          <div className="field-group">
+            <label htmlFor="res-parent-id">
+              {resolveMessage('backoffice.console.hierarchy.parentLabel')}
+            </label>
+            <select
+              id="res-parent-id"
+              value={resParentId}
+              onChange={(e) => setResParentId(e.target.value)}
+              data-testid="res-parent-select"
+            >
+              <option value="">{resolveMessage('backoffice.console.hierarchy.rootOption')}</option>
+              {resources.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} ({r.code}) · nivel {r.depth}
+                </option>
+              ))}
+            </select>
           </div>
           <button type="submit" className="btn-primary" disabled={busy} data-testid="res-submit-btn">
             Crear recurso
@@ -223,6 +248,7 @@ export function ResourceCatalogView({
             <th>Código</th>
             <th>Nombre</th>
             <th>Capacidad</th>
+            <th>Nivel</th>
             <th>Estado</th>
             <th>Acción</th>
           </tr>
@@ -233,6 +259,7 @@ export function ResourceCatalogView({
               <td>{r.code}</td>
               <td>{r.name}</td>
               <td>{r.capacity}</td>
+              <td>{r.depth}</td>
               <td>
                 <span className="code-chip">{r.status}</span>
               </td>
@@ -251,6 +278,13 @@ export function ResourceCatalogView({
           ))}
         </tbody>
       </table>
+
+      <ResourceHierarchyTreeView
+        accessToken={accessToken}
+        resources={resources}
+        maxResourceDepth={maxResourceDepth}
+        onRefresh={onRefresh}
+      />
     </section>
   );
 }

@@ -131,7 +131,8 @@ export function MyReservationsView({
                 {res.lines.map((ln) => (
                   <li key={ln.id}>
                     Línea {ln.lineNumber}: recurso <code>{ln.resourceId.slice(0, 8)}</code> ·{' '}
-                    {formatIsoUtcCompact(ln.startAt)} → {formatIsoUtcCompact(ln.endAt)} ({ln.status})
+                    {formatIsoUtcCompact(ln.startAt)} → {formatIsoUtcCompact(ln.endAt)} ·{' '}
+                    <strong>{ln.requestedUnits} plaza(s)</strong> ({ln.status})
                   </li>
                 ))}
               </ul>
