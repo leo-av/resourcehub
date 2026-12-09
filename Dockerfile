@@ -25,7 +25,7 @@ ENV TZ=UTC \
     SPRING_PROFILES_ACTIVE="api,jobs,consumers"
 
 COPY --from=builder --chown=resourcehub:resourcehub \
-    /workspace/modules/app-modulith-runtime/target/app-modulith-runtime-*.jar /app/app.jar
+    /workspace/modules/app-modulith-runtime/target/app-modulith-runtime-*-exec.jar /app/app.jar
 COPY --chown=resourcehub:resourcehub contracts/openapi/resourcehub-api-v1.yaml /app/contracts/openapi/resourcehub-api-v1.yaml
 COPY --chown=resourcehub:resourcehub db/migration /app/db/migration
 

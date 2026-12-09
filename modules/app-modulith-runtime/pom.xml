@@ -122,11 +122,19 @@
 
     <plugins>
       <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <configuration>
+          <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+        </configuration>
+      </plugin>
+      <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
         <version>${spring-boot.version}</version>
         <configuration>
           <mainClass>app.resourcehub.runtime.ResourceHubRuntimeApplication</mainClass>
+          <classifier>exec</classifier>
         </configuration>
         <executions>
           <execution>

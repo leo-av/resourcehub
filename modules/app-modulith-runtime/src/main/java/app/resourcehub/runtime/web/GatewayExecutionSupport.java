@@ -125,10 +125,16 @@ public class GatewayExecutionSupport {
         boolean platformOnly,
         Function<ExecutionContext, ResponseWrapper<?>> action
     ) {
-        GatewayRequest gwReq = buildGatewayRequest(httpRequest);
-        String sanitizedReqId = app.resourcehub.gateway.business.B.hostRouting()
-            .sanitizeInboundRequest(gwReq)
-            .requestId();
+        GatewayRequest rawReq = buildGatewayRequest(httpRequest);
+        var sanitized = app.resourcehub.gateway.business.B.hostRouting().sanitizeInboundRequest(rawReq);
+        String sanitizedReqId = sanitized.requestId();
+        GatewayRequest gwReq = new GatewayRequest(
+            sanitized.host(),
+            sanitized.path(),
+            sanitized.method(),
+            sanitized.cleanHeaders(),
+            sanitized.body()
+        );
         String bearerToken = extractBearerToken(httpRequest);
 
         try {
