@@ -362,7 +362,7 @@ public class AppChannelController {
         return gateway.executeTenantAuthenticated(
             request,
             ctx -> app.resourcehub.reservations.api.A.appReservations()
-                .cancelWaitlistEntry(ctx.actor(), entryId, ctx.requestId(), ctx.clock())
+                .cancelWaitlistEntry(ctx.actor(), entryId, ctx.organizationContext(), ctx.requestId(), ctx.clock())
         );
     }
 
