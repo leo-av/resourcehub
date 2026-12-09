@@ -6,6 +6,10 @@ import app.resourcehub.availability.business.logic.instance.AvailabilityRulesBus
 import app.resourcehub.availability.business.logic.instance.ScheduleBusiness;
 import app.resourcehub.events.business.logic.instance.OutboxPublisherBusiness;
 import app.resourcehub.events.business.structs.PublishDomainEventCommand;
+import app.resourcehub.policies.business.logic.instance.PolicyEvaluationBusiness;
+import app.resourcehub.policies.business.structs.PoliciesBusinessException;
+import app.resourcehub.policies.business.structs.PolicyBookingDecision;
+import app.resourcehub.policies.business.structs.PolicyEvaluationTargetLine;
 import app.resourcehub.reservations.business.structs.BackOfficeReservation;
 import app.resourcehub.reservations.business.structs.BackOfficeReservationPage;
 import app.resourcehub.reservations.business.structs.CancelProfessionalSessionCommand;
@@ -96,6 +100,8 @@ public class ReservationBusiness {
     private final Consumer<SessionCancelledNotification> sessionCancelledListener;
     private volatile Function<UUID, ResourceHierarchyFamily> hierarchyFamilyLookup;
     private volatile IntSupplier approvalExpirationWindowHoursLookup = () -> DEFAULT_APPROVAL_WINDOW_HOURS;
+    private volatile Supplier<PolicyEvaluationBusiness> policyEvaluationSupplier = () -> null;
+    private volatile Function<UUID, String> holderRoleLookup = id -> "US";
 
     public ReservationBusiness(
         ReservationRepository reservationRepository,
@@ -251,6 +257,14 @@ public class ReservationBusiness {
         Function<UUID, ResourceHierarchyFamily> hierarchyFamilyLookup
     ) {
         this.hierarchyFamilyLookup = hierarchyFamilyLookup;
+    }
+
+    public void registerPolicyEvaluationSupplier(Supplier<PolicyEvaluationBusiness> supplier) {
+        this.policyEvaluationSupplier = supplier != null ? supplier : () -> null;
+    }
+
+    public void registerHolderRoleLookup(Function<UUID, String> lookup) {
+        this.holderRoleLookup = lookup != null ? lookup : id -> "US";
     }
 
     public Reservation createReservation(
@@ -475,7 +489,8 @@ public class ReservationBusiness {
             hierarchyRelatedIdsByResourceId
         );
 
-        boolean requiresApproval = false;
+        PolicyBookingDecision policyDecision = evaluateBookingPolicies(holderId, builtLines, null);
+        boolean requiresApproval = policyDecision.requiresApproval();
         for (StoredReservationLine line : builtLines) {
             if (resourceLookup.apply(line.resourceId()).requiresApproval()) {
                 requiresApproval = true;
@@ -695,6 +710,7 @@ public class ReservationBusiness {
         for (StoredReservationLine existingLine : existing.lines()) {
             combinedRoots.add(existingLine.resourceRootId());
         }
+        evaluateBookingPolicies(existing.reservation().holderId(), replacementLines, reservationId);
 
         try {
             StoredModifyWithInlineExpirationOutcome outcome =
@@ -836,6 +852,9 @@ public class ReservationBusiness {
                 ErrorCode.TRANSITION_NOT_ALLOWED,
                 "Reservation status does not allow cancellation: " + currentStatus
             );
+        }
+        if (actor.operationalScope() == OperationalScope.AMB_01_CLIENT) {
+            evaluateCancellationPolicies(existing.reservation().holderId(), existing.lines());
         }
 
         reservationRepository.updateStatus(
@@ -1573,7 +1592,7 @@ public class ReservationBusiness {
             actor.operationalScope(),
             AuditOutcome.REJECTED,
             ex.getErrorCode().name(),
-            ex.getErrorCode().name(),
+            ex.getPolicyId() != null ? ex.getPolicyId().toString() : ex.getErrorCode().name(),
             detailsJson
         ));
     }
@@ -1635,5 +1654,52 @@ public class ReservationBusiness {
             }
         }
         return sb.toString();
+    }
+
+    private PolicyBookingDecision evaluateBookingPolicies(
+        UUID holderId,
+        List<StoredReservationLine> lines,
+        UUID excludeReservationId
+    ) {
+        PolicyEvaluationBusiness policyBusiness = policyEvaluationSupplier.get();
+        if (policyBusiness == null || lines == null || lines.isEmpty()) {
+            return PolicyBookingDecision.NONE;
+        }
+        String holderRole = holderRoleLookup.apply(holderId);
+        List<PolicyEvaluationTargetLine> targetLines = toPolicyLines(lines);
+        try {
+            return policyBusiness.evaluateBooking(holderId, holderRole, targetLines, excludeReservationId);
+        } catch (PoliciesBusinessException ex) {
+            throw new ReservationsBusinessException(ex.getErrorCode(), ex.getMessage(), ex.getPolicyId());
+        }
+    }
+
+    private void evaluateCancellationPolicies(UUID holderId, List<StoredReservationLine> lines) {
+        PolicyEvaluationBusiness policyBusiness = policyEvaluationSupplier.get();
+        if (policyBusiness == null || lines == null || lines.isEmpty()) {
+            return;
+        }
+        String holderRole = holderRoleLookup.apply(holderId);
+        List<PolicyEvaluationTargetLine> targetLines = toPolicyLines(lines);
+        try {
+            policyBusiness.evaluateCancellation(holderId, holderRole, targetLines);
+        } catch (PoliciesBusinessException ex) {
+            throw new ReservationsBusinessException(ex.getErrorCode(), ex.getMessage(), ex.getPolicyId());
+        }
+    }
+
+    private List<PolicyEvaluationTargetLine> toPolicyLines(List<StoredReservationLine> lines) {
+        List<PolicyEvaluationTargetLine> targets = new ArrayList<>(lines.size());
+        for (StoredReservationLine line : lines) {
+            CatalogResource descriptor = resourceLookup.apply(line.resourceId());
+            UUID resourceTypeId = descriptor != null ? descriptor.resourceTypeId() : null;
+            targets.add(new PolicyEvaluationTargetLine(
+                line.resourceId(),
+                resourceTypeId,
+                new TimeInterval(line.startAt(), line.endAt()),
+                line.requestedUnits()
+            ));
+        }
+        return targets;
     }
 }

@@ -1880,6 +1880,42 @@ public class ReservationRepository extends PostgresRepository {
         }
     }
 
+    public List<Instant> findActiveReservationStartInstantsByHolder(
+        UUID holderId,
+        Instant windowStart,
+        Instant windowEnd,
+        UUID excludeReservationId
+    ) {
+        String sql = """
+            SELECT MIN(l.start_at) AS first_start_at
+            FROM reservations.reservation r
+            JOIN reservations.reservation_line l ON l.reservation_id = r.id
+            WHERE r.holder_id = ?
+              AND r.status IN ('CONFIRMED', 'PENDING')
+              AND l.status = 'ACTIVE'
+              AND (?::uuid IS NULL OR r.id <> ?)
+            GROUP BY r.id
+            HAVING MIN(l.start_at) >= ? AND MIN(l.start_at) <= ?
+            ORDER BY first_start_at ASC
+            """;
+        return executeWithConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setObject(1, holderId);
+                ps.setObject(2, excludeReservationId);
+                ps.setObject(3, excludeReservationId);
+                ps.setTimestamp(4, Timestamp.from(windowStart));
+                ps.setTimestamp(5, Timestamp.from(windowEnd));
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<Instant> starts = new ArrayList<>();
+                    while (rs.next()) {
+                        starts.add(rs.getTimestamp("first_start_at").toInstant());
+                    }
+                    return List.copyOf(starts);
+                }
+            }
+        }, "ReservationRepository.findActiveReservationStartInstantsByHolder");
+    }
+
     private static void setNullableTimestamp(PreparedStatement ps, int index, Instant value) throws SQLException {
         if (value != null) {
             ps.setTimestamp(index, Timestamp.from(value));

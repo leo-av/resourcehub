@@ -242,6 +242,31 @@ public final class B {
             reservationBusiness.registerHierarchyFamilyLookup(hierarchyLookup);
             blockOrchestratorBusiness.registerHierarchyFamilyLookup(hierarchyLookup);
         }
+        Function<UUID, String> holderRoleLookup = holderId -> {
+            if (!app.resourcehub.access.business.B.isInitialized() || holderId == null) {
+                return "US";
+            }
+            try {
+                return app.resourcehub.access.business.B.users().findById(holderId)
+                    .map(acc -> acc.role().name())
+                    .orElse("US");
+            } catch (RuntimeException ex) {
+                return "US";
+            }
+        };
+        reservationBusiness.registerHolderRoleLookup(holderRoleLookup);
+        if (app.resourcehub.policies.business.B.isInitialized()) {
+            app.resourcehub.policies.business.B.evaluation()
+                .registerHolderBookingHistoryLookup(R.reservations()::findActiveReservationStartInstantsByHolder);
+            reservationBusiness.registerPolicyEvaluationSupplier(
+                app.resourcehub.policies.business.B::evaluation
+            );
+            waitlistBusiness.registerPriorityScoreResolver((holderId, resourceId) ->
+                app.resourcehub.policies.business.B.evaluation().resolveWaitlistPriority(
+                    holderId, holderRoleLookup.apply(holderId), resourceId, null
+                )
+            );
+        }
     }
 
     public static EffectiveAvailabilityBusiness availability() {
