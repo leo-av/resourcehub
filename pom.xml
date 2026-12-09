@@ -25,6 +25,7 @@
     <module>modules/mod-08-events</module>
     <module>modules/mod-09-integrations</module>
     <module>modules/mod-10-payments</module>
+    <module>modules/app-modulith-runtime</module>
   </modules>
 
   <properties>

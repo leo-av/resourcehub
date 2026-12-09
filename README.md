@@ -53,3 +53,45 @@ Repositorio oficial de código de **ResourceHub** (`Java 21 LTS`, `Spring Boot 4
 # 7. Generar paquete reproducible con manifiesto y checksum SHA-256
 ./scripts/dev.sh package
 ```
+
+---
+
+## 4. Despliegue Local con Docker Compose + Neon PostgreSQL 16 (`develop`)
+
+Para levantar de forma independiente el **Modulith Java (`:8080`)**, **Swagger UI (`:8080/swagger-ui.html` y `:8081`)**, **WebCliente (`:4173`)** y **BackOffice (`:4174`)** conectados a tu base de datos de **Neon PostgreSQL 16** (aplicando automáticamente las migraciones Flyway `V1..V15` con `admin` y arrancando el backend con `dba_api`):
+
+```bash
+# 1. Preparar .env desde la plantilla y rellenar PG_ADMIN_PASSWORD y PG_APP_PASSWORD de Neon
+cp .env.example .env
+chmod 600 .env
+
+# 2. Construir, migrar Neon con Flyway y arrancar toda la pila
+docker compose up -d --build    # o: make docker-up
+
+# 3. Parar todo para liberar CPU/RAM al instante (Neon se suspenderá solo tras 5 min)
+docker compose stop             # o: make docker-stop
+
+# 4. Reanudar sin reconstruir / eliminar contenedores
+docker compose start            # o: make docker-start
+docker compose down             # o: make docker-down
+```
+
+### URLs locales de acceso
+
+- **WebCliente (`EXP-01`, `AMB-01`):** `http://resourcehub-demo.localhost:4173`
+- **BackOffice Tenant (`EXP-02`, `AMB-02` / `AMB-03`):** `http://resourcehub-demo.localhost:4174`
+- **Consola de Plataforma (`EXP-02`, `PLATFORM`):** `http://platform.localhost:4174`
+- **Modulith API + Health:** `http://localhost:8080/actuator/health`
+- **Swagger UI (embebido / dedicado):** `http://localhost:8080/swagger-ui.html` · `http://localhost:8081`
+- **OpenAPI v1 YAML:** `http://localhost:8080/v3/api-docs.yaml`
+
+### Credenciales semilla de desarrollo (`RESOURCEHUB_DEV_SEED_ENABLED=true`)
+
+| Rol / Ámbito | URL | Email | Contraseña por defecto |
+| :--- | :--- | :--- | :--- |
+| **Platform Admin (`PA`)** | `http://platform.localhost:4174` | `pa@resourcehub.app` | `Platform2026!` |
+| **Admin Tenant (`AD`)** | `http://resourcehub-demo.localhost:4174` | `admin@resourcehub-demo.es` | `Password123!` |
+| **Gestor (`MG`)** | `http://resourcehub-demo.localhost:4174` | `mg@resourcehub-demo.es` | `Password123!` |
+| **Profesional (`EM`)** | `http://resourcehub-demo.localhost:4174` | `pro@resourcehub-demo.es` | `Password123!` |
+| **Cliente (`US`)** | `http://resourcehub-demo.localhost:4173` | `cliente@resourcehub-demo.es` | `Password123!` |
+

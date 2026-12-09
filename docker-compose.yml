@@ -1,0 +1,116 @@
+# ==============================================================================
+# ResourceHub — Despliegue Local Completo con Docker Compose + Neon PostgreSQL 16
+# ==============================================================================
+# Servicios:
+#   1. flyway      : Aplica migraciones V1..V15 sobre Neon usando el rol `admin`
+#                    (TLS directo) y termina automáticamente al finalizar.
+#   2. modulith    : Backend Java 21 / Spring Boot 4.2 (`:8080`) conectado a Neon
+#                    estrictamente con el rol de aplicación `dba_api` (+ Swagger UI
+#                    embebido en http://localhost:8080/swagger-ui.html).
+#   3. swagger-ui  : Visor Swagger UI independiente (`:8081`) apuntando al OpenAPI
+#                    en vivo del modulith (`http://localhost:8080/v3/api-docs.yaml`).
+#   4. web-cliente : SPA EXP-01 WebCliente (`:4173`) -> http://resourcehub-demo.localhost:4173
+#   5. backoffice  : SPA EXP-02 BackOffice (`:4174`) -> http://resourcehub-demo.localhost:4174
+#                    y Consola de Plataforma         -> http://platform.localhost:4174
+#
+# Operación diaria (parar/arrancar sin dejar consumo en tu máquina):
+#   docker compose up -d --build   # Construye, migra Neon y levanta todo
+#   docker compose stop            # Para todo al instante (0% CPU / 0 MB RAM)
+#   docker compose start           # Reanuda rápido sin reconstruir
+#   docker compose down            # Detiene y elimina contenedores
+# ==============================================================================
+
+services:
+  flyway:
+    image: flyway/flyway:13-alpine
+    container_name: resourcehub-flyway
+    restart: "no"
+    volumes:
+      - ./db/migration:/flyway/sql:ro
+    command:
+      - -url=jdbc:postgresql://${PG_HOST:?Define PG_HOST en .env}:${PG_PORT:-5432}/${PG_DB:-resourcehub}?sslmode=${PG_SSLMODE:-require}&ApplicationName=resourcehub-flyway-docker
+      - -user=${PG_ADMIN_USER:-admin}
+      - -password=${PG_ADMIN_PASSWORD:?Define PG_ADMIN_PASSWORD en .env}
+      - -defaultSchema=public
+      - -schemas=public,platform_catalog,org_config,access,resources,availability,reservations,policies,traceability,events,integrations,payments
+      - -table=flyway_schema_history
+      - -locations=filesystem:/flyway/sql
+      - -cleanDisabled=true
+      - -validateOnMigrate=true
+      - migrate
+
+  modulith:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: resourcehub-modulith
+    restart: unless-stopped
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
+    ports:
+      - "${MODULITH_PORT:-8080}:8080"
+    environment:
+      SERVER_PORT: "8080"
+      PG_HOST: "${PG_HOST:?Define PG_HOST en .env}"
+      PG_PORT: "${PG_PORT:-5432}"
+      PG_DB: "${PG_DB:-resourcehub}"
+      PG_SSLMODE: "${PG_SSLMODE:-require}"
+      PG_APP_USER: "${PG_APP_USER:-dba_api}"
+      PG_APP_PASSWORD: "${PG_APP_PASSWORD:?Define PG_APP_PASSWORD en .env}"
+      RESOURCEHUB_DEFAULT_TENANT_SLUG: "${RESOURCEHUB_DEFAULT_TENANT_SLUG:-resourcehub-demo}"
+      RESOURCEHUB_DEV_SEED_ENABLED: "${RESOURCEHUB_DEV_SEED_ENABLED:-true}"
+      RESOURCEHUB_DEV_SEED_PLATFORM_EMAIL: "${RESOURCEHUB_DEV_SEED_PLATFORM_EMAIL:-pa@resourcehub.app}"
+      RESOURCEHUB_DEV_SEED_PLATFORM_PASSWORD: "${RESOURCEHUB_DEV_SEED_PLATFORM_PASSWORD:-Platform2026!}"
+      RESOURCEHUB_DEV_SEED_USER_PASSWORD: "${RESOURCEHUB_DEV_SEED_USER_PASSWORD:-Password123!}"
+      RESOURCEHUB_PROVISIONING_ADMIN_ENABLED: "${RESOURCEHUB_PROVISIONING_ADMIN_ENABLED:-false}"
+      RESOURCEHUB_ADMIN_JDBC_URL: "${RESOURCEHUB_ADMIN_JDBC_URL:-}"
+      RESOURCEHUB_PROVISIONING_ADMIN_USER: "${RESOURCEHUB_PROVISIONING_ADMIN_USER:-admin}"
+      RESOURCEHUB_PROVISIONING_ADMIN_PASSWORD: "${RESOURCEHUB_PROVISIONING_ADMIN_PASSWORD:-}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 25s
+
+  swagger-ui:
+    image: swaggerapi/swagger-ui:latest
+    container_name: resourcehub-swagger-ui
+    restart: unless-stopped
+    depends_on:
+      modulith:
+        condition: service_healthy
+    ports:
+      - "${SWAGGER_PORT:-8081}:8080"
+    environment:
+      SWAGGER_JSON_URL: "http://localhost:${MODULITH_PORT:-8080}/v3/api-docs.yaml"
+      PERSIST_AUTHORIZATION: "true"
+
+  web-cliente:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        APP_NAME: web-cliente
+    container_name: resourcehub-web-cliente
+    restart: unless-stopped
+    depends_on:
+      modulith:
+        condition: service_healthy
+    ports:
+      - "${WEB_CLIENTE_PORT:-4173}:80"
+
+  backoffice:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        APP_NAME: backoffice
+    container_name: resourcehub-backoffice
+    restart: unless-stopped
+    depends_on:
+      modulith:
+        condition: service_healthy
+    ports:
+      - "${BACKOFFICE_PORT:-4174}:80"
