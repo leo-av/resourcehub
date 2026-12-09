@@ -55,12 +55,18 @@ export function AppShellView() {
     setDraftLines([]);
   }
 
-  function handleAddToComposer(resource: CatalogResource, window?: TimeInterval): void {
+  function handleAddToComposer(
+    resource: CatalogResource,
+    window?: TimeInterval,
+    requestedUnits = 1,
+    maxSelectableUnits?: number
+  ): void {
     const newLine: BookingDraftLine = {
       resourceId: resource.id,
       startAt: window?.startAt ?? '2026-12-10T10:00:00Z',
       endAt: window?.endAt ?? '2026-12-10T11:00:00Z',
-      requestedUnits: 1,
+      requestedUnits,
+      maxSelectableUnits,
     };
     setDraftLines((prev) => [...prev, newLine]);
     setActiveSection('composer');
@@ -135,10 +141,10 @@ export function AppShellView() {
             <AvailabilityCalendarView
               accessToken={session.accessToken}
               resource={selectedResource}
-              onPickWindowForBooking={(resourceId, win) => {
+              onPickWindowForBooking={(resourceId, win, requestedUnits, remainingCapacity) => {
                 const match = catalogResources.find((r) => r.id === resourceId);
                 if (match) {
-                  handleAddToComposer(match, win);
+                  handleAddToComposer(match, win, requestedUnits ?? 1, remainingCapacity);
                 }
               }}
             />
