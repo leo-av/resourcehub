@@ -193,6 +193,7 @@ public class AppReservationService {
                     ))
                     .toList()
                 : List.of();
+        UUID policyId = ex instanceof ReservationsBusinessException resEx ? resEx.getPolicyId() : null;
         return new InternalProblem(
             URI.create("https://internal.resourcehub/problems/" + code.name().toLowerCase().replace('_', '-')),
             code.name(),
@@ -201,7 +202,7 @@ public class AppReservationService {
             instancePath != null ? instancePath : "/api/v1/app/reservations",
             code,
             effectiveRequestId(requestId),
-            null,
+            policyId,
             List.of(),
             lineDetails,
             List.of()
@@ -248,7 +249,11 @@ public class AppReservationService {
             || code == ErrorCode.AVAILABILITY_RESOURCE_BLOCKED
             || code == ErrorCode.BOOKING_SERIES_LIMIT_EXCEEDED
             || code == ErrorCode.BOOKING_WAITLIST_FULL
-            || code == ErrorCode.BOOKING_WAITLIST_SLOT_AVAILABLE) {
+            || code == ErrorCode.BOOKING_WAITLIST_SLOT_AVAILABLE
+            || code == ErrorCode.POLICY_WINDOW_VIOLATED
+            || code == ErrorCode.POLICY_QUOTA_EXCEEDED
+            || code == ErrorCode.POLICY_CANCELLATION_WINDOW_EXPIRED
+            || code == ErrorCode.POLICY_PENALTY_ACTIVE) {
             return 422;
         }
         return 500;

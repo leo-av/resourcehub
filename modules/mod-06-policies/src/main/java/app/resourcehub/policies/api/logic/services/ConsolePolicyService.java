@@ -3,8 +3,13 @@ package app.resourcehub.policies.api.logic.services;
 import app.resourcehub.access.business.B;
 import app.resourcehub.access.business.logic.instance.AuthorizationBusiness;
 import app.resourcehub.access.business.structs.AccessBusinessException;
+import app.resourcehub.policies.business.structs.CreatePolicyCommand;
 import app.resourcehub.policies.business.structs.PoliciesBusinessException;
+import app.resourcehub.policies.business.structs.PolicyPage;
+import app.resourcehub.policies.business.structs.PolicyRule;
+import app.resourcehub.policies.business.structs.UpdatePolicyCommand;
 import app.resourcehub.shared.api.structs.InternalProblem;
+import app.resourcehub.shared.api.structs.PageResponse;
 import app.resourcehub.shared.api.structs.ResponseWrapper;
 import app.resourcehub.shared.business.structs.ActorContext;
 import app.resourcehub.shared.business.structs.ErrorCode;
@@ -38,9 +43,67 @@ public class ConsolePolicyService {
         );
     }
 
+    public ResponseWrapper<PolicyRule> createPolicy(
+        ActorContext actor,
+        CreatePolicyCommand command,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        PolicyRule created = app.resourcehub.policies.business.B.policyRules().createPolicy(
+            actor, command, correlationId
+        );
+        return ResponseWrapper.ok("OK", created, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<PolicyRule> updatePolicy(
+        ActorContext actor,
+        UUID policyId,
+        UpdatePolicyCommand command,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        PolicyRule updated = app.resourcehub.policies.business.B.policyRules().updatePolicy(
+            actor, policyId, command, correlationId
+        );
+        return ResponseWrapper.ok("OK", updated, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<PolicyRule> getPolicy(
+        ActorContext actor,
+        UUID policyId,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        PolicyRule rule = app.resourcehub.policies.business.B.policyRules().getPolicy(actor, policyId);
+        return ResponseWrapper.ok("OK", rule, correlationId, effectiveClock(clock).instant());
+    }
+
+    public ResponseWrapper<PageResponse<PolicyRule>> listPolicies(
+        ActorContext actor,
+        int page,
+        int size,
+        String requestId,
+        Clock clock
+    ) {
+        String correlationId = effectiveRequestId(requestId);
+        PolicyPage result = app.resourcehub.policies.business.B.policyRules().listPolicies(actor, page, size);
+        PageResponse<PolicyRule> payload = new PageResponse<>(
+            result.items(),
+            result.page(),
+            result.size(),
+            result.totalItems(),
+            result.totalPages()
+        );
+        return ResponseWrapper.ok("OK", payload, correlationId, effectiveClock(clock).instant());
+    }
+
     public InternalProblem toInternalProblem(SharedDomainException ex, String instancePath, String requestId) {
         ErrorCode code = ex.getErrorCode();
         int httpStatus = mapHttpStatus(code);
+        UUID policyId = ex instanceof PoliciesBusinessException polEx ? polEx.getPolicyId() : null;
         return new InternalProblem(
             URI.create("https://internal.resourcehub/problems/" + code.name().toLowerCase().replace('_', '-')),
             code.name(),
@@ -49,7 +112,7 @@ public class ConsolePolicyService {
             instancePath != null ? instancePath : "/api/v1/console/policies",
             code,
             effectiveRequestId(requestId),
-            null,
+            policyId,
             List.of(),
             List.of(),
             List.of()
@@ -74,6 +137,18 @@ public class ConsolePolicyService {
         }
         if (code == ErrorCode.SCOPE_VIOLATION || code == ErrorCode.NO_PERMISSION) {
             return 403;
+        }
+        if (code == ErrorCode.NOT_FOUND) {
+            return 404;
+        }
+        if (code == ErrorCode.ALREADY_EXISTS || code == ErrorCode.TRANSITION_NOT_ALLOWED) {
+            return 409;
+        }
+        if (code == ErrorCode.POLICY_WINDOW_VIOLATED
+            || code == ErrorCode.POLICY_QUOTA_EXCEEDED
+            || code == ErrorCode.POLICY_CANCELLATION_WINDOW_EXPIRED
+            || code == ErrorCode.POLICY_PENALTY_ACTIVE) {
+            return 422;
         }
         return 500;
     }
