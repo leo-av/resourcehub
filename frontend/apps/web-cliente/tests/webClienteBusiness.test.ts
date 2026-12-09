@@ -134,3 +134,78 @@ test('PRU-01 [TT-038]: BookingComposerBusiness exige holder == requester y mapea
     XF.terminate();
   }
 });
+
+test('PRU-01 [TT-061]: BookingComposerBusiness deriva ventanas con plazas, valida requestedUnits >= 1 y mapea 400502', async () => {
+  XF.init({
+    baseUrl: 'https://org-alfa.resourcehub.app',
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          code: 400502,
+          requestId: 'req-cap-exceeded',
+          timestamp: '2026-12-04T10:00:00.000Z',
+          errors: [{ message: 'No quedan suficientes plazas disponibles para esa franja.' }],
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } }
+      ),
+  });
+
+  try {
+    const windows = B.booking.deriveCapacityWindows({
+      resourceId: 'res-sala',
+      resourceStatus: 'AVAILABLE',
+      capacity: 5,
+      rangeStart: '2026-12-10T08:00:00Z',
+      rangeEnd: '2026-12-10T18:00:00Z',
+      availableWindows: [{ startAt: '2026-12-10T10:00:00Z', endAt: '2026-12-10T11:00:00Z' }],
+    });
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0]?.remainingCapacity, 5);
+
+    await assert.rejects(
+      () =>
+        B.booking.createCompositeBooking('tok-app', [
+          {
+            resourceId: 'res-sala',
+            startAt: '2026-12-10T10:00:00Z',
+            endAt: '2026-12-10T11:00:00Z',
+            requestedUnits: 0,
+          },
+        ]),
+      (err: unknown) =>
+        err instanceof AppClientException &&
+        err.code === 100001 &&
+        Boolean(err.fieldErrors['lines[0].requestedUnits'])
+    );
+
+    await assert.rejects(
+      () =>
+        B.booking.createCompositeBooking('tok-app', [
+          {
+            resourceId: 'res-sala',
+            startAt: '2026-12-10T10:00:00Z',
+            endAt: '2026-12-10T11:00:00Z',
+            requestedUnits: 4,
+            maxSelectableUnits: 3,
+          },
+        ]),
+      (err: unknown) => err instanceof AppClientException && err.code === 400502
+    );
+
+    await assert.rejects(
+      () =>
+        B.booking.createCompositeBooking('tok-app', [
+          {
+            resourceId: 'res-sala',
+            startAt: '2026-12-10T10:00:00Z',
+            endAt: '2026-12-10T11:00:00Z',
+            requestedUnits: 4,
+          },
+        ]),
+      (err: unknown) => err instanceof AppClientException && err.code === 400502
+    );
+  } finally {
+    XF.terminate();
+  }
+});
+
