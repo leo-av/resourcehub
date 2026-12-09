@@ -2,6 +2,7 @@ import type {
   AuditLogEntry,
   AuthTokenBundle,
   BackOfficeReservation,
+  BlockConflictPreview,
   CalendarException,
   CatalogResource,
   CreateCalendarExceptionCommand,
@@ -10,16 +11,21 @@ import type {
   CreateResourceCommand,
   CreateResourceTypeCommand,
   CreateTemporalBlockCommand,
+  EffectiveAvailability,
+  ForcedManualBlockResult,
   LocalAuthCommand,
   LogoutCommand,
   ModifyReservationCommand,
   OrganizationSettings,
   PageResponse,
   PatchConsoleUserCommand,
+  PatchResourceCommand,
   PatchResourceStatusCommand,
+  PreviewTemporalBlockCommand,
   RecurringScheduleSlot,
   RefreshTokenCommand,
   Reservation,
+  ResourceHierarchyFamily,
   ResourceNature,
   ResourceType,
   TemporalBlock,
@@ -135,6 +141,43 @@ export class ConsoleRemoteRepository extends RestRemoteRepository {
     );
   }
 
+  patchResource(
+    token: string,
+    resourceId: string,
+    command: PatchResourceCommand
+  ): Promise<CatalogResource> {
+    return this.runConsole<CatalogResource>(
+      'PATCH',
+      `/api/v1/console/resources/${encodeURIComponent(resourceId)}`,
+      command,
+      token
+    );
+  }
+
+  getHierarchyFamily(token: string, resourceId: string): Promise<ResourceHierarchyFamily> {
+    return this.runConsole<ResourceHierarchyFamily>(
+      'GET',
+      `/api/v1/console/resources/${encodeURIComponent(resourceId)}/hierarchy`,
+      undefined,
+      token
+    );
+  }
+
+  getAvailability(
+    token: string,
+    resourceId: string,
+    startAt: string,
+    endAt: string
+  ): Promise<EffectiveAvailability> {
+    const params = new URLSearchParams({ startAt, endAt });
+    return this.runConsole<EffectiveAvailability>(
+      'GET',
+      `/api/v1/console/resources/${encodeURIComponent(resourceId)}/availability?${params.toString()}`,
+      undefined,
+      token
+    );
+  }
+
   listWeeklySchedules(token: string, resourceId: string): Promise<RecurringScheduleSlot[]> {
     return this.runConsole<RecurringScheduleSlot[]>(
       'GET',
@@ -171,6 +214,14 @@ export class ConsoleRemoteRepository extends RestRemoteRepository {
     resourceId: string,
     command: CreateCalendarExceptionCommand
   ): Promise<CalendarException> {
+    return this.runSafeCreateException(token, resourceId, command);
+  }
+
+  private runSafeCreateException(
+    token: string,
+    resourceId: string,
+    command: CreateCalendarExceptionCommand
+  ): Promise<CalendarException> {
     return this.runConsole<CalendarException>(
       'POST',
       `/api/v1/console/resources/${encodeURIComponent(resourceId)}/exceptions`,
@@ -179,17 +230,49 @@ export class ConsoleRemoteRepository extends RestRemoteRepository {
     );
   }
 
-  createBlock(
+  previewBlockConflicts(
+    token: string,
+    resourceId: string,
+    command: PreviewTemporalBlockCommand
+  ): Promise<BlockConflictPreview> {
+    return this.runConsole<BlockConflictPreview>(
+      'POST',
+      `/api/v1/console/resources/${encodeURIComponent(resourceId)}/blocks/preview`,
+      command,
+      token
+    );
+  }
+
+  async createForcedBlock(
     token: string,
     resourceId: string,
     command: CreateTemporalBlockCommand
-  ): Promise<TemporalBlock> {
-    return this.runConsole<TemporalBlock>(
+  ): Promise<ForcedManualBlockResult> {
+    const payload = await this.runConsole<ForcedManualBlockResult | TemporalBlock>(
       'POST',
       `/api/v1/console/resources/${encodeURIComponent(resourceId)}/blocks`,
       command,
       token
     );
+    if ('block' in payload && payload.block) {
+      return payload;
+    }
+    return {
+      block: payload as TemporalBlock,
+      cancelledReservationsCount: 0,
+      cancelledReservationIds: [],
+      notifiedHolderIds: [],
+      notificationsEmitted: 0,
+    };
+  }
+
+  async createBlock(
+    token: string,
+    resourceId: string,
+    command: CreateTemporalBlockCommand
+  ): Promise<TemporalBlock> {
+    const result = await this.createForcedBlock(token, resourceId, command);
+    return result.block;
   }
 
   releaseBlock(token: string, blockId: string): Promise<TemporalBlock> {

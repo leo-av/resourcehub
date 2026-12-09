@@ -1,8 +1,10 @@
 import type {
   BackOfficeReservation,
   CalendarException,
+  CapacityWindow,
   CreateCalendarExceptionCommand,
   CreateTemporalBlockCommand,
+  EffectiveAvailability,
   PageResponse,
   RecurringScheduleSlot,
   Reservation,
@@ -16,6 +18,35 @@ import { BackOfficeException } from '../../structs/BackOfficeException.ts';
 import { isValidIsoInterval } from '../../utils/RoleGuardUtils.ts';
 
 export class ConsoleBookingBusiness extends ScopeBusinessBase {
+  deriveCapacityWindows(availability: EffectiveAvailability): CapacityWindow[] {
+    if (
+      availability.availableCapacityWindows &&
+      availability.availableCapacityWindows.length > 0
+    ) {
+      return availability.availableCapacityWindows;
+    }
+    const safeCapacity = Math.max(0, availability.capacity);
+    return availability.availableWindows.map((win) => ({
+      startAt: win.startAt,
+      endAt: win.endAt,
+      remainingCapacity: safeCapacity,
+    }));
+  }
+
+  async getEffectiveAvailability(
+    token: string,
+    resourceId: string,
+    startAt: string,
+    endAt: string
+  ): Promise<EffectiveAvailability> {
+    if (!isValidIsoInterval(startAt, endAt)) {
+      throw new BackOfficeException(500401, 'local-console-avail', [
+        { field: 'startAt', message: 'El rango temporal consultado no es válido.' },
+      ]);
+    }
+    return this.runSafe(() => R.console().getAvailability(token, resourceId, startAt, endAt));
+  }
+
   async listWeeklySchedules(token: string, resourceId: string): Promise<RecurringScheduleSlot[]> {
     return this.runSafe(() => R.console().listWeeklySchedules(token, resourceId));
   }
@@ -86,6 +117,12 @@ export class ConsoleBookingBusiness extends ScopeBusinessBase {
       if (!line || !isValidIsoInterval(line.startAt, line.endAt)) {
         throw new BackOfficeException(500401, 'local-assisted-interval', [
           { field: `lines[${i}].startAt`, message: 'Intervalo inválido en línea de reserva.' },
+        ]);
+      }
+      const units = line.requestedUnits ?? 1;
+      if (!Number.isInteger(units) || units < 1) {
+        throw new BackOfficeException(100001, 'local-assisted-units', [
+          { field: `lines[${i}].requestedUnits`, message: 'Las plazas deben ser un entero >= 1.' },
         ]);
       }
     }

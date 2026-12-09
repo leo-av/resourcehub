@@ -106,6 +106,7 @@ export function BookingComposerView({
           const resErr = fieldErrors[`lines[${index}].resourceId`];
           const startErr = fieldErrors[`lines[${index}].startAt`];
           const endErr = fieldErrors[`lines[${index}].endAt`];
+          const unitsErr = fieldErrors[`lines[${index}].requestedUnits`];
           return (
             <fieldset key={index} className="line-fieldset" data-testid={`composer-line-${index}`}>
               <legend>Línea {index + 1}</legend>
@@ -117,7 +118,12 @@ export function BookingComposerView({
                     value={line.resourceId}
                     aria-invalid={Boolean(resErr)}
                     aria-describedby={resErr ? `line-${index}-res-err` : undefined}
-                    onChange={(e) => updateLine(index, { resourceId: e.target.value })}
+                    onChange={(e) =>
+                      updateLine(index, {
+                        resourceId: e.target.value,
+                        maxSelectableUnits: undefined,
+                      })
+                    }
                     data-testid={`composer-line-${index}-resource`}
                   >
                     <option value="">Selecciona un recurso…</option>
@@ -166,6 +172,27 @@ export function BookingComposerView({
                   {endErr ? (
                     <span id={`line-${index}-end-err`} className="field-error" data-testid={`line-${index}-end-err`}>
                       {endErr}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="field-group">
+                  <label htmlFor={`line-${index}-units`}>{resolveMessage('app.capacity.unitsLabel')}</label>
+                  <input
+                    id={`line-${index}-units`}
+                    type="number"
+                    min={1}
+                    max={line.maxSelectableUnits}
+                    step={1}
+                    value={line.requestedUnits}
+                    aria-invalid={Boolean(unitsErr)}
+                    aria-describedby={unitsErr ? `line-${index}-units-err` : undefined}
+                    onChange={(e) => updateLine(index, { requestedUnits: Number(e.target.value) })}
+                    data-testid={`composer-line-${index}-units`}
+                  />
+                  {unitsErr ? (
+                    <span id={`line-${index}-units-err`} className="field-error" data-testid={`line-${index}-units-err`}>
+                      {unitsErr}
                     </span>
                   ) : null}
                 </div>

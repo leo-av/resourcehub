@@ -30,6 +30,7 @@ function createTenantStore(slug, orgId, label) {
   const resSpaceId = `${orgId.slice(0, 24)}200000000001`;
   const resPersonId = `${orgId.slice(0, 24)}200000000002`;
   const resEquipId = `${orgId.slice(0, 24)}200000000003`;
+  const resCoworkId = `${orgId.slice(0, 24)}200000000004`;
 
   const users = [
     {
@@ -151,6 +152,22 @@ function createTenantStore(slug, orgId, label) {
       allowProfessionalApproval: false,
       rootId: resEquipId,
       hierarchyPath: resEquipId.replace(/-/g, ''),
+      depth: 0,
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    },
+    {
+      id: resCoworkId,
+      resourceTypeId: spaceTypeId,
+      code: `COWORK-${slug.toUpperCase()}`,
+      name: `Sala Coworking ${label}`,
+      description: `Espacio compartido multi-plaza (${label})`,
+      status: 'AVAILABLE',
+      capacity: 5,
+      requiresApproval: false,
+      allowProfessionalApproval: false,
+      rootId: resCoworkId,
+      hierarchyPath: resCoworkId.replace(/-/g, ''),
       depth: 0,
       createdAt: '2026-12-01T10:00:00Z',
       updatedAt: '2026-12-01T10:00:00Z',
@@ -706,21 +723,44 @@ async function handleApi(req, res, url) {
     const available = store.resources.filter((r) => r.status === 'AVAILABLE');
     return ok(res, requestId, { items: available, page: 1, size: 50, totalItems: available.length, totalPages: 1 });
   }
-  if (/^\/api\/v1\/app\/resources\/[^/]+\/availability$/.test(pathname) && method === 'GET') {
-    const resourceId = pathname.split('/')[5];
-    const resource = store.resources.find((r) => r.id === resourceId);
-    if (!resource) return ko(res, 404, 300001, requestId, [{ message: 'Recurso no encontrado' }]);
-    return ok(res, requestId, {
-      resourceId,
+  function computeRemainingCapacity(targetResource, startAt, endAt) {
+    let usedUnits = 0;
+    for (const r of store.reservations) {
+      if (r.status !== 'CONFIRMED' && r.status !== 'PENDING') continue;
+      for (const ln of r.lines) {
+        if (ln.resourceId === targetResource.id && ln.startAt < endAt && ln.endAt > startAt) {
+          usedUnits += ln.requestedUnits ?? 1;
+        }
+      }
+    }
+    return Math.max(0, targetResource.capacity - usedUnits);
+  }
+
+  function buildAvailabilityPayload(resource) {
+    const baseWindows = [
+      { startAt: '2026-12-10T11:00:00Z', endAt: '2026-12-10T12:00:00Z' },
+      { startAt: '2026-12-10T15:00:00Z', endAt: '2026-12-10T16:00:00Z' },
+    ];
+    return {
+      resourceId: resource.id,
       resourceStatus: resource.status,
       capacity: resource.capacity,
       rangeStart: url.searchParams.get('startAt'),
       rangeEnd: url.searchParams.get('endAt'),
-      availableWindows: [
-        { startAt: '2026-12-10T11:00:00Z', endAt: '2026-12-10T12:00:00Z' },
-        { startAt: '2026-12-10T15:00:00Z', endAt: '2026-12-10T16:00:00Z' },
-      ],
-    });
+      availableWindows: baseWindows,
+      availableCapacityWindows: baseWindows.map((w) => ({
+        startAt: w.startAt,
+        endAt: w.endAt,
+        remainingCapacity: computeRemainingCapacity(resource, w.startAt, w.endAt),
+      })),
+    };
+  }
+
+  if (/^\/api\/v1\/app\/resources\/[^/]+\/availability$/.test(pathname) && method === 'GET') {
+    const resourceId = pathname.split('/')[5];
+    const resource = store.resources.find((r) => r.id === resourceId);
+    if (!resource) return ko(res, 404, 300001, requestId, [{ message: 'Recurso no encontrado' }]);
+    return ok(res, requestId, buildAvailabilityPayload(resource));
   }
   if (pathname === '/api/v1/app/reservations' && method === 'GET') {
     const own = store.reservations.filter((r) => r.holderId === session.userId);
@@ -734,16 +774,23 @@ async function handleApi(req, res, url) {
       if (ln.startAt && ln.startAt.includes('23:00:00')) {
         return ko(res, 400, 100001, requestId, [{ field: `lines[${i}].startAt`, message: 'Horario fuera de apertura configurado' }]);
       }
+      const reqUnits = ln.requestedUnits ?? 1;
+      if (!Number.isInteger(reqUnits) || reqUnits < 1) {
+        return ko(res, 400, 100001, requestId, [{ field: `lines[${i}].requestedUnits`, message: 'Plazas solicitadas inválidas' }]);
+      }
     }
     for (let i = 0; i < lines.length; i++) {
       const ln = lines[i];
-      const conflict = store.reservations.some(
-        (r) =>
-          (r.status === 'CONFIRMED' || r.status === 'PENDING') &&
-          r.lines.some((existing) => existing.resourceId === ln.resourceId && existing.startAt < ln.endAt && existing.endAt > ln.startAt)
-      );
-      if (conflict) {
-        return ko(res, 409, 400501, requestId, [{ message: 'La franja seleccionada ya está ocupada' }]);
+      const resource = store.resources.find((r) => r.id === ln.resourceId);
+      const reqUnits = ln.requestedUnits ?? 1;
+      if (resource) {
+        const remaining = computeRemainingCapacity(resource, ln.startAt, ln.endAt);
+        if (reqUnits > remaining) {
+          if (resource.capacity > 1) {
+            return ko(res, 409, 400502, requestId, [{ field: `lines[${i}].requestedUnits`, message: 'No quedan suficientes plazas disponibles para esa franja' }]);
+          }
+          return ko(res, 409, 400501, requestId, [{ message: 'La franja seleccionada ya está ocupada' }]);
+        }
       }
     }
     const id = crypto.randomUUID();
@@ -1022,6 +1069,22 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/v1/console/resources' && method === 'POST') {
     const body = await readBody(req);
     const id = crypto.randomUUID();
+    const label = id.replace(/-/g, '');
+    let parentId;
+    let rootId = id;
+    let depth = 0;
+    let hierarchyPath = label;
+    if (body.parentId) {
+      const parent = store.resources.find((r) => r.id === body.parentId);
+      if (!parent) return ko(res, 404, 300001, requestId, [{ message: 'Recurso padre no encontrado' }]);
+      if (parent.depth + 1 > store.settings.maxResourceDepth) {
+        return ko(res, 422, 500302, requestId, [{ field: 'parentId', message: 'Supera la profundidad máxima configurada' }]);
+      }
+      parentId = parent.id;
+      rootId = parent.rootId;
+      depth = parent.depth + 1;
+      hierarchyPath = `${parent.hierarchyPath}.${label}`;
+    }
     const created = {
       id,
       resourceTypeId: body.resourceTypeId,
@@ -1031,9 +1094,10 @@ async function handleApi(req, res, url) {
       capacity: body.capacity ?? 1,
       requiresApproval: false,
       allowProfessionalApproval: false,
-      rootId: id,
-      hierarchyPath: id.replace(/-/g, ''),
-      depth: 0,
+      ...(parentId ? { parentId } : {}),
+      rootId,
+      hierarchyPath,
+      depth,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -1047,6 +1111,82 @@ async function handleApi(req, res, url) {
     if (!r) return ko(res, 404, 300001, requestId, [{ message: 'No encontrado' }]);
     r.status = body.status;
     return ok(res, requestId, r);
+  }
+  if (/^\/api\/v1\/console\/resources\/[^/]+\/hierarchy$/.test(pathname) && method === 'GET') {
+    const resourceId = pathname.split('/')[5];
+    const target = store.resources.find((it) => it.id === resourceId);
+    if (!target) return ko(res, 404, 300001, requestId, [{ message: 'Recurso no encontrado' }]);
+    const prefix = `${target.hierarchyPath}.`;
+    const ancestors = store.resources
+      .filter((it) => it.id !== target.id && target.hierarchyPath.startsWith(`${it.hierarchyPath}.`))
+      .sort((a, b) => a.depth - b.depth);
+    const descendants = store.resources
+      .filter((it) => it.id !== target.id && it.hierarchyPath.startsWith(prefix))
+      .sort((a, b) => a.depth - b.depth);
+    return ok(res, requestId, { target, ancestors, descendants });
+  }
+  if (/^\/api\/v1\/console\/resources\/[^/]+$/.test(pathname) && method === 'PATCH') {
+    const resourceId = pathname.split('/')[5];
+    const body = await readBody(req);
+    const target = store.resources.find((it) => it.id === resourceId);
+    if (!target) return ko(res, 404, 300001, requestId, [{ message: 'Recurso no encontrado' }]);
+
+    if (body.clearParent || body.parentId) {
+      const descendants = store.resources.filter(
+        (it) => it.id !== target.id && it.hierarchyPath.startsWith(`${target.hierarchyPath}.`)
+      );
+      let newRootId = target.id;
+      let newDepth = 0;
+      let newPath = target.id.replace(/-/g, '');
+      let nextParentId;
+
+      if (!body.clearParent && body.parentId) {
+        if (body.parentId === target.id || descendants.some((d) => d.id === body.parentId)) {
+          return ko(res, 422, 500303, requestId, [
+            { field: 'parentId', message: 'La relación jerárquica solicitada genera un ciclo inválido.' },
+          ]);
+        }
+        const parent = store.resources.find((it) => it.id === body.parentId);
+        if (!parent) return ko(res, 404, 300001, requestId, [{ message: 'Recurso padre no encontrado' }]);
+        const maxDescDepth = descendants.reduce((mx, d) => Math.max(mx, d.depth), target.depth);
+        const subtreeHeight = maxDescDepth - target.depth + 1;
+        if (parent.depth + subtreeHeight > store.settings.maxResourceDepth) {
+          return ko(res, 422, 500302, requestId, [
+            { field: 'parentId', message: 'Se ha superado la profundidad máxima de jerarquía de recursos.' },
+          ]);
+        }
+        nextParentId = parent.id;
+        newRootId = parent.rootId;
+        newDepth = parent.depth + 1;
+        newPath = `${parent.hierarchyPath}.${target.id.replace(/-/g, '')}`;
+      }
+
+      const oldPath = target.hierarchyPath;
+      const oldDepth = target.depth;
+      target.parentId = nextParentId;
+      if (!nextParentId) delete target.parentId;
+      target.rootId = newRootId;
+      target.depth = newDepth;
+      target.hierarchyPath = newPath;
+      target.updatedAt = new Date().toISOString();
+
+      for (const desc of descendants) {
+        const suffix = desc.hierarchyPath.slice(oldPath.length);
+        desc.rootId = newRootId;
+        desc.depth = newDepth + (desc.depth - oldDepth);
+        desc.hierarchyPath = `${newPath}${suffix}`;
+        desc.updatedAt = new Date().toISOString();
+      }
+    }
+    if (typeof body.capacity === 'number') target.capacity = body.capacity;
+    if (body.status) target.status = body.status;
+    return ok(res, requestId, target);
+  }
+  if (/^\/api\/v1\/console\/resources\/[^/]+\/availability$/.test(pathname) && method === 'GET') {
+    const resourceId = pathname.split('/')[5];
+    const resource = store.resources.find((it) => it.id === resourceId);
+    if (!resource) return ko(res, 404, 300001, requestId, [{ message: 'Recurso no encontrado' }]);
+    return ok(res, requestId, buildAvailabilityPayload(resource));
   }
   if (/^\/api\/v1\/console\/resources\/[^/]+\/schedules$/.test(pathname) && method === 'PUT') {
     const resourceId = pathname.split('/')[5];
@@ -1069,23 +1209,94 @@ async function handleApi(req, res, url) {
       createdAt: new Date().toISOString(),
     });
   }
+  function findConflictingReservationsForBlock(resourceId, startAt, endAt) {
+    const target = store.resources.find((it) => it.id === resourceId);
+    const familyIds = new Set([resourceId]);
+    if (target) {
+      for (const candidate of store.resources) {
+        if (
+          candidate.hierarchyPath.startsWith(`${target.hierarchyPath}.`) ||
+          target.hierarchyPath.startsWith(`${candidate.hierarchyPath}.`)
+        ) {
+          familyIds.add(candidate.id);
+        }
+      }
+    }
+    const items = [];
+    const matchingReservations = [];
+    for (const r of store.reservations) {
+      if (r.status !== 'CONFIRMED' && r.status !== 'PENDING') continue;
+      for (const ln of r.lines) {
+        if (ln.status === 'ACTIVE' && familyIds.has(ln.resourceId) && ln.startAt < endAt && ln.endAt > startAt) {
+          items.push({
+            reservationId: r.id,
+            holderId: r.holderId,
+            status: r.status,
+            resourceId: ln.resourceId,
+            startAt: ln.startAt,
+            endAt: ln.endAt,
+            requestedUnits: ln.requestedUnits ?? 1,
+          });
+          if (!matchingReservations.includes(r)) {
+            matchingReservations.push(r);
+          }
+        }
+      }
+    }
+    return { items, matchingReservations };
+  }
+  if (/^\/api\/v1\/console\/resources\/[^/]+\/blocks\/preview$/.test(pathname) && method === 'POST') {
+    const resourceId = pathname.split('/')[5];
+    const body = await readBody(req);
+    const { items } = findConflictingReservationsForBlock(resourceId, body.startAt, body.endAt);
+    return ok(res, requestId, {
+      resourceId,
+      startAt: body.startAt,
+      endAt: body.endAt,
+      conflictingCount: items.length,
+      conflictingReservations: items,
+      requiresForceConfirmation: items.length > 0,
+    });
+  }
   if (/^\/api\/v1\/console\/resources\/[^/]+\/blocks$/.test(pathname) && method === 'POST') {
     const resourceId = pathname.split('/')[5];
     const body = await readBody(req);
+    const { matchingReservations } = findConflictingReservationsForBlock(resourceId, body.startAt, body.endAt);
+    if (matchingReservations.length > 0 && !body.forcedConfirmation) {
+      return ko(res, 409, 400401, requestId, [
+        { message: 'El bloqueo manual colisiona con reservas activas existentes.' },
+      ]);
+    }
+    const cancelledIds = [];
+    const holderIds = new Set();
+    if (body.forcedConfirmation) {
+      for (const r of matchingReservations) {
+        r.status = 'CANCELLED';
+        r.lines = r.lines.map((l) => ({ ...l, status: 'RELEASED' }));
+        cancelledIds.push(r.id);
+        holderIds.add(r.holderId);
+      }
+    }
     const blk = {
       id: crypto.randomUUID(),
       resourceId,
       blockOrigin: body.origin,
       startAt: body.startAt,
       endAt: body.endAt,
-      forcedConfirmation: false,
+      forcedConfirmation: Boolean(body.forcedConfirmation),
       reason: body.reason,
       active: true,
       createdByUserId: session.userId,
       createdAt: new Date().toISOString(),
     };
     store.blocks.push(blk);
-    return ok(res, requestId, blk);
+    return ok(res, requestId, {
+      block: blk,
+      cancelledReservationsCount: cancelledIds.length,
+      cancelledReservationIds: cancelledIds,
+      notifiedHolderIds: [...holderIds],
+      notificationsEmitted: cancelledIds.length,
+    });
   }
   if (/^\/api\/v1\/console\/blocks\/[^/]+\/release$/.test(pathname) && method === 'POST') {
     const blockId = pathname.split('/')[5];
@@ -1109,6 +1320,23 @@ async function handleApi(req, res, url) {
   }
   if (pathname === '/api/v1/console/reservations' && method === 'POST') {
     const body = await readBody(req);
+    const lines = body.lines ?? [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      const reqUnits = ln.requestedUnits ?? 1;
+      if (!Number.isInteger(reqUnits) || reqUnits < 1) {
+        return ko(res, 400, 100001, requestId, [{ field: `lines[${i}].requestedUnits`, message: 'Plazas inválidas' }]);
+      }
+      const resource = store.resources.find((r) => r.id === ln.resourceId);
+      if (resource) {
+        const remaining = computeRemainingCapacity(resource, ln.startAt, ln.endAt);
+        if (reqUnits > remaining) {
+          return ko(res, 409, resource.capacity > 1 ? 400502 : 400501, requestId, [
+            { field: `lines[${i}].requestedUnits`, message: 'No quedan suficientes plazas disponibles para esa franja.' },
+          ]);
+        }
+      }
+    }
     const id = crypto.randomUUID();
     const created = {
       id,
@@ -1123,7 +1351,7 @@ async function handleApi(req, res, url) {
       version: 1,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      lines: (body.lines ?? []).map((ln, idx) => ({
+      lines: lines.map((ln, idx) => ({
         id: crypto.randomUUID(),
         reservationId: id,
         lineNumber: idx + 1,
