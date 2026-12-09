@@ -1,0 +1,42 @@
+server:
+  port: ${SERVER_PORT:8080}
+  forward-headers-strategy: native
+
+spring:
+  application:
+    name: resourcehub-modulith
+  jackson:
+    default-property-inclusion: non_null
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when_authorized
+
+resourcehub:
+  default-tenant-slug: ${RESOURCEHUB_DEFAULT_TENANT_SLUG:resourcehub-demo}
+  db:
+    jdbc-url: ${RESOURCEHUB_DB_JDBC_URL:}
+    host: ${PG_HOST:localhost}
+    port: ${PG_PORT:5432}
+    name: ${PG_DB:resourcehub}
+    sslmode: ${PG_SSLMODE:require}
+    username: ${PG_APP_USER:dba_api}
+    password: ${PG_APP_PASSWORD:}
+    max-pool-size: ${RESOURCEHUB_DB_MAX_POOL_SIZE:5}
+    idle-timeout-ms: ${RESOURCEHUB_DB_IDLE_TIMEOUT_MS:60000}
+    connection-timeout-ms: ${RESOURCEHUB_DB_CONNECTION_TIMEOUT_MS:15000}
+  provisioning-admin:
+    enabled: ${RESOURCEHUB_PROVISIONING_ADMIN_ENABLED:false}
+    jdbc-url: ${RESOURCEHUB_ADMIN_JDBC_URL:}
+    username: ${RESOURCEHUB_PROVISIONING_ADMIN_USER:admin}
+    password: ${RESOURCEHUB_PROVISIONING_ADMIN_PASSWORD:}
+  dev-seed:
+    enabled: ${RESOURCEHUB_DEV_SEED_ENABLED:false}
+    platform-admin-email: ${RESOURCEHUB_DEV_SEED_PLATFORM_EMAIL:pa@resourcehub.app}
+    platform-admin-password: ${RESOURCEHUB_DEV_SEED_PLATFORM_PASSWORD:Platform2026!}
+    tenant-user-password: ${RESOURCEHUB_DEV_SEED_USER_PASSWORD:Password123!}
