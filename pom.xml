@@ -35,7 +35,7 @@
     <maven.build.timestamp.format>yyyy-MM-dd'T'HH:mm:ss'Z'</maven.build.timestamp.format>
 
     <!-- Versiones exactas bloqueadas del Stack Aprobado (Spring Boot 4.2, Modulith 2.2, Flyway 13, JUnit 6, Testcontainers 2, ArchUnit 1.5) -->
-    <spring-boot.version>4.2.0</spring-boot.version>
+    <spring-boot.version>4.2.1</spring-boot.version>
     <spring-modulith.version>2.2.0</spring-modulith.version>
     <postgresql.version>42.7.15</postgresql.version>
     <flyway.version>13.13.0</flyway.version>
